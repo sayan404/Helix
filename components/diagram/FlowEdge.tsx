@@ -19,6 +19,8 @@ export interface DiagramFx {
   load: Map<string, NodeLoad> | null;
   /** Fewer particles on very large graphs. */
   dense: boolean;
+  /** Entry load as a fraction of capacity (0..~1.25), for edges out of clients. */
+  intensity: number | null;
 }
 
 export const DiagramFxContext = createContext<DiagramFx>({
@@ -26,6 +28,7 @@ export const DiagramFxContext = createContext<DiagramFx>({
   focusIds: null,
   load: null,
   dense: false,
+  intensity: null,
 });
 
 const COLORS = {
@@ -87,10 +90,26 @@ function makeFlowEdge(kind: PathKind) {
         ? COLORS.async
         : COLORS.sync;
 
-    // Busier source -> faster particles (1.0s .. 3.2s per trip).
-    const util = Math.min(1, Math.max(sourceLoad?.utilization ?? 0.25, targetLoad?.utilization ?? 0));
-    const duration = 3.2 - 2.2 * util;
-    const particles = fx.dense && !touchesHover ? 1 : isAsync ? 3 : 2;
+    // Busier edge -> more, faster particles. Durations are bucketed so the
+    // live traffic dial does not restart every dot on every tick.
+    const util = Math.min(
+      1,
+      Math.max(sourceLoad?.utilization ?? fx.intensity ?? 0.25, targetLoad?.utilization ?? 0)
+    );
+    const duration = Math.round((3.2 - 2.2 * util) * 4) / 4;
+    const particles =
+      fx.dense && !touchesHover
+        ? 1
+        : fx.intensity == null
+        ? isAsync
+          ? 3
+          : 2
+        : util < 0.01
+        ? 0
+        : Math.max(1, Math.min(6, Math.round(1 + util * 5)));
+    // Into a saturated component on the request path, some requests fail:
+    // every other dot fades out before it arrives.
+    const dropping = targetLoad?.status === "saturated" && targetLoad.onRequestPath;
 
     const baseStroke = (props.style?.stroke as string) || (isAsync ? COLORS.async : "#64748b");
 
@@ -147,6 +166,16 @@ function makeFlowEdge(kind: PathKind) {
                 path={path}
                 calcMode="linear"
               />
+              {dropping && i % 2 === 1 && (
+                <animate
+                  attributeName="opacity"
+                  values="1;1;0;0"
+                  keyTimes="0;0.55;0.8;1"
+                  dur={`${duration.toFixed(2)}s`}
+                  begin={`-${((duration / particles) * i).toFixed(2)}s`}
+                  repeatCount="indefinite"
+                />
+              )}
             </circle>
           ))}
       </g>

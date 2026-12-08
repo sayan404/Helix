@@ -763,3 +763,37 @@
     display: none;
   }
 }
+
+/* Traffic dial on the diagram: the track is drawn underneath, only the thumb shows. */
+.load-dial::-webkit-slider-runnable-track {
+  background: transparent;
+  height: 1.25rem;
+}
+.load-dial::-moz-range-track {
+  background: transparent;
+}
+.load-dial::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  margin-top: 0.25rem;
+  height: 0.75rem;
+  width: 0.75rem;
+  border-radius: 9999px;
+  background: #fff;
+  border: 2px solid var(--dial-accent, #6366f1);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dial-accent, #6366f1) 25%, transparent);
+  transition: border-color 300ms ease, box-shadow 300ms ease;
+}
+.load-dial::-moz-range-thumb {
+  height: 0.75rem;
+  width: 0.75rem;
+  border-radius: 9999px;
+  background: #fff;
+  border: 2px solid var(--dial-accent, #6366f1);
+}
+.load-dial:focus-visible {
+  outline: none;
+}
+.load-dial:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--dial-accent, #6366f1) 45%, transparent);
+}

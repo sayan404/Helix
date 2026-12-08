@@ -57,6 +57,8 @@ import { Sidebar } from "./Sidebar";
 import { PropertiesPanel } from "./PropertiesPanel";
 import { getLayoutedElements } from "./utils/layout";
 import { DiagramFxContext, flowEdgeTypes, type DiagramFx } from "./FlowEdge";
+import { LoadTestPanel } from "./LoadTestPanel";
+import { nodeLoadsAt } from "@/lib/sim/live-load";
 import { ArchitectureBlueprint } from "@/lib/types";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 
@@ -95,11 +97,15 @@ const DiagramEditor = ({
 
   // Load overlay from the last simulation.
   const [showLoad, setShowLoad] = useState(true);
+  // Live entry load from the traffic dial (null = the simulation's target).
+  const [liveRps, setLiveRps] = useState<number | null>(null);
   useEffect(() => {
     if (simulation) setShowLoad(true);
+    setLiveRps(null);
   }, [simulation]);
   const loadByNode = useMemo(() => {
     if (!simulation?.nodes?.length) return null;
+    if (liveRps != null) return nodeLoadsAt(simulation, liveRps) as Map<string, NodeLoad>;
     const map = new Map<string, NodeLoad>();
     for (const n of simulation.nodes) {
       map.set(n.id, {
@@ -111,7 +117,7 @@ const DiagramEditor = ({
       });
     }
     return map;
-  }, [simulation]);
+  }, [simulation, liveRps]);
 
   // Components the latest change added to this same design: they glow.
   const prevArchRef = useRef<{ id?: string; ids: Set<string> } | null>(null);
@@ -220,8 +226,12 @@ const DiagramEditor = ({
       focusIds,
       load: showLoad ? loadByNode : null,
       dense: edges.length > 60,
+      intensity:
+        showLoad && liveRps != null && simulation?.max_rps
+          ? liveRps / simulation.max_rps
+          : null,
     };
-  }, [hoveredId, edges, showLoad, loadByNode]);
+  }, [hoveredId, edges, showLoad, loadByNode, liveRps, simulation]);
 
   // Selection State
   const [selectedElement, setSelectedElement] = useState<{
@@ -1118,31 +1128,14 @@ const DiagramEditor = ({
               </Panel>
 
               {loadByNode && simulation && (
-                <Panel
-                  position="top-left"
-                  className="bg-white/90 dark:bg-gray-800/90 backdrop-blur-sm px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 shadow-sm text-xs text-gray-600 dark:text-gray-300 max-w-xs"
-                >
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="font-semibold">
-                      Load at {simulation.target_rps?.toLocaleString()} RPS
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setShowLoad((v) => !v)}
-                      className="text-indigo-600 dark:text-indigo-400 hover:underline"
-                    >
-                      {showLoad ? "Hide" : "Show"}
-                    </button>
-                  </div>
-                  {showLoad && simulation.bottleneck && (
-                    <div className="mt-1">
-                      Bottleneck:{" "}
-                      <span className="font-semibold text-red-600 dark:text-red-400">
-                        {simulation.bottleneck.name}
-                      </span>{" "}
-                      (saturates at {simulation.max_rps.toLocaleString()} RPS)
-                    </div>
-                  )}
+                <Panel position="top-left">
+                  <LoadTestPanel
+                    simulation={simulation}
+                    rps={liveRps}
+                    onRpsChange={setLiveRps}
+                    visible={showLoad}
+                    onToggleVisible={() => setShowLoad((v) => !v)}
+                  />
                 </Panel>
               )}
             </ReactFlow>
