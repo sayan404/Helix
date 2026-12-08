@@ -5,13 +5,10 @@ import { Button } from "@/components/ui/button";
 import {
   Card,
   CardContent,
-  CardDescription,
-  CardFooter,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Textarea } from "@/components/ui/textarea";
 import {
   ArchitectureBlueprint,
   ScalabilityMetrics,
@@ -31,7 +28,6 @@ import {
   Box,
   Network,
   MessageSquare,
-  Send,
   LogOut,
   User,
   ChevronDown,
@@ -52,6 +48,13 @@ import { useRouter } from "next/navigation";
 import { useToast } from "@/components/ui/use-toast";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { Input } from "@/components/ui/input";
+import {
+  ArchitectPanel,
+  type AgentRun,
+  type ChatMessage,
+  type ChatMode,
+  type DesignCardData,
+} from "@/components/workspace/ArchitectPanel";
 
 const LOAD_BAR_COLORS: Record<string, string> = {
   ok: "bg-emerald-500",
@@ -60,15 +63,30 @@ const LOAD_BAR_COLORS: Record<string, string> = {
   saturated: "bg-red-500",
 };
 
-type ChatMode = "generate" | "evaluate";
+function toDesignCard(
+  arch: ArchitectureBlueprint,
+  isIteration: boolean,
+  validation?: DesignCardData["validation"]
+): DesignCardData {
+  return {
+    isIteration,
+    summary: arch.summary || "",
+    services: (arch.services || []).map((s) => ({
+      id: s.id,
+      name: s.name,
+      type: s.type,
+      technology: s.technology,
+    })),
+    connectionCount: (arch.connections || []).length,
+    patterns: arch.patterns || [],
+    scalingModel: arch.scaling_model || "horizontal",
+    monthlyCost: arch.estimated_cost?.monthly_cost,
+    validation,
+  };
+}
 
-type ChatMessage = {
-  id: string;
-  role: "user" | "assistant";
-  content: string;
-  mode: ChatMode;
-  timestamp: string;
-};
+const REVIEW_PROMPT =
+  "Review this design: what are the biggest risks, single points of failure and scaling limits? Prioritize the top fixes.";
 
 // Helper function to determine if architecture is frontend-only
 const isFrontendOnly = (arch: ArchitectureBlueprint | null): boolean => {
@@ -108,6 +126,9 @@ export default function Home() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatInput, setChatInput] = useState("");
   const [chatMode, setChatMode] = useState<ChatMode>("generate");
+  const [isOptimizing, setIsOptimizing] = useState(false);
+  const [activeTab, setActiveTab] = useState("design");
+  const [focusRequest, setFocusRequest] = useState<{ id: string; nonce: number } | null>(null);
   const [isChatting, setIsChatting] = useState(false);
   const [currentUser, setCurrentUser] = useState<{
     id: number;
@@ -345,6 +366,7 @@ export default function Home() {
         role: "assistant",
         mode: "generate",
         content: summary,
+        design: toDesignCard(arch, true),
         timestamp: new Date().toISOString(),
       });
     } else {
@@ -364,6 +386,7 @@ export default function Home() {
         role: "assistant",
         mode: "generate",
         content: summary,
+        design: toDesignCard(arch, false),
         timestamp: new Date().toISOString(),
       });
     }
@@ -372,16 +395,20 @@ export default function Home() {
     setMessages(newMessages);
   };
 
-  const handleChatSubmit = async (event?: React.FormEvent<HTMLFormElement>) => {
+  const handleChatSubmit = async (
+    event?: React.FormEvent<HTMLFormElement>,
+    override?: { message: string; mode: ChatMode }
+  ) => {
     event?.preventDefault();
-    const message = chatInput.trim();
-    if (!message) return;
+    const message = (override?.message ?? chatInput).trim();
+    const mode: ChatMode = override?.mode ?? chatMode;
+    if (!message || isChatting) return;
 
     const userMessage: ChatMessage = {
       id: `user-${Date.now()}`,
       role: "user",
       content: message,
-      mode: chatMode,
+      mode,
       timestamp: new Date().toISOString(),
     };
 
@@ -391,11 +418,11 @@ export default function Home() {
       const cleaned = prev.filter((m) => !m.id.startsWith("assistant-final-"));
       return [...cleaned, userMessage];
     });
-    setChatInput("");
+    if (!override) setChatInput("");
     setIsChatting(true);
 
     try {
-      if (chatMode === "generate") {
+      if (mode === "generate") {
         // Prepare request body with current architecture if it exists
         const requestBody: {
           prompt: string;
@@ -454,6 +481,7 @@ export default function Home() {
 
         const data: ArchitectureBlueprint & {
           dbId?: number;
+          validation?: DesignCardData["validation"];
           error?: string;
           redirect?: string;
           quota?: {
@@ -531,6 +559,7 @@ export default function Home() {
             content: isIteration
               ? `Updated the architecture with ${data.services.length} components.\n\n${data.summary}`
               : `Generated a new architecture with ${data.services.length} components.\n\n${data.summary}`,
+            design: toDesignCard(data, isIteration, data.validation),
             timestamp: new Date().toISOString(),
           },
         ]);
@@ -581,7 +610,7 @@ export default function Home() {
         {
           id: `assistant-${Date.now()}`,
           role: "assistant",
-          mode: chatMode,
+          mode,
           content:
             "Something went wrong while contacting the AI. Please try again in a moment.",
           timestamp: new Date().toISOString(),
@@ -591,6 +620,137 @@ export default function Home() {
       setIsChatting(false);
       fetchTokenQuota();
     }
+  };
+
+  const handleReview = () => {
+    handleChatSubmit(undefined, { message: REVIEW_PROMPT, mode: "evaluate" });
+  };
+
+  const handleFocusComponent = (id: string) => {
+    setActiveTab("design");
+    setFocusRequest({ id, nonce: Date.now() });
+  };
+
+  const updateAgentMessage = (id: string, update: (run: AgentRun) => AgentRun) => {
+    setMessages((prev) =>
+      prev.map((m) => (m.id === id && m.agent ? { ...m, agent: update(m.agent) } : m))
+    );
+  };
+
+  const handleOptimize = async (goal: { targetRps: number; maxP95Ms?: number }) => {
+    if (!architecture || isOptimizing) return;
+    const msgId = `assistant-agent-${Date.now()}`;
+    setMessages((prev) => [
+      ...prev.filter((m) => !m.id.startsWith("assistant-final-")),
+      {
+        id: `user-${Date.now()}`,
+        role: "user",
+        mode: "generate",
+        content: `Optimize this design for ${goal.targetRps.toLocaleString()} RPS${
+          goal.maxP95Ms ? ` with p95 ≤ ${goal.maxP95Ms} ms` : ""
+        }`,
+        timestamp: new Date().toISOString(),
+      },
+      {
+        id: msgId,
+        role: "assistant",
+        mode: "generate",
+        content: "",
+        timestamp: new Date().toISOString(),
+        agent: { goal, status: "running", steps: [] },
+      },
+    ]);
+    setIsOptimizing(true);
+
+    try {
+      const response = await fetch("/api/optimize", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ architecture, architectureId, ...goal }),
+      });
+      const contentType = response.headers.get("content-type") || "";
+      if (!response.ok || !contentType.includes("text/event-stream") || !response.body) {
+        const err = await response.json().catch(() => ({} as any));
+        throw new Error(
+          err?.redirect ? "Token limit reached." : err?.error || "The optimizer failed to start."
+        );
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let idx;
+        while ((idx = buffer.indexOf("\n\n")) !== -1) {
+          const frame = buffer.slice(0, idx);
+          buffer = buffer.slice(idx + 2);
+          let event = "message";
+          const dataLines: string[] = [];
+          for (const line of frame.split("\n")) {
+            if (line.startsWith("event:")) event = line.slice(6).trim();
+            else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+          }
+          if (!dataLines.length) continue;
+          const data = JSON.parse(dataLines.join("\n"));
+          if (event === "start") {
+            updateAgentMessage(msgId, (r) => ({ ...r, baseline: data.baseline }));
+          } else if (event === "step") {
+            updateAgentMessage(msgId, (r) => ({ ...r, steps: [...r.steps, data] }));
+          } else if (event === "done") {
+            updateAgentMessage(msgId, (r) => ({ ...r, status: "done", result: data }));
+            if (!data.changes?.length) {
+              // Nothing to apply; show the fresh simulation right away.
+              setScalabilityMetrics(data.metrics);
+            }
+          } else if (event === "error") {
+            updateAgentMessage(msgId, (r) => ({ ...r, status: "error", error: data.error }));
+          }
+        }
+      }
+    } catch (error) {
+      console.error("Optimizer error:", error);
+      updateAgentMessage(msgId, (r) => ({
+        ...r,
+        status: "error",
+        error: error instanceof Error ? error.message : "The optimizer failed.",
+      }));
+    } finally {
+      // A stream that closed without "done" is a failure, not a hang.
+      updateAgentMessage(msgId, (r) =>
+        r.status === "running" ? { ...r, status: "error", error: "The optimizer stopped unexpectedly." } : r
+      );
+      setIsOptimizing(false);
+      fetchTokenQuota();
+    }
+  };
+
+  const handleApplyAgentRun = async (messageId: string) => {
+    const run = messages.find((m) => m.id === messageId)?.agent;
+    if (!run?.result || !architecture) return;
+    const next: ArchitectureBlueprint = {
+      ...architecture,
+      services: run.result.architecture.services,
+      connections: run.result.architecture.connections,
+      updated_at: new Date().toISOString(),
+    };
+    setArchitecture(next);
+    setScalabilityMetrics(run.result.metrics);
+    updateAgentMessage(messageId, (r) => ({ ...r, decision: "applied" }));
+    toast({
+      title: "Optimizations applied",
+      description: `${run.result.changes.length} change${
+        run.result.changes.length === 1 ? "" : "s"
+      } applied${architectureId ? " and saved" : ""}.`,
+    });
+    if (architectureId) await handleWhiteboardSave(next);
+  };
+
+  const handleDiscardAgentRun = (messageId: string) => {
+    updateAgentMessage(messageId, (r) => ({ ...r, decision: "discarded" }));
   };
 
   const handleSimulate = async () => {
@@ -1120,10 +1280,10 @@ export default function Home() {
       <main className="relative container mx-auto px-1 py-2 flex-1 overflow-hidden">
         <div className="grid grid-cols-1 md:grid-cols-12 gap-2 h-full overflow-hidden">
           <div className="md:col-span-4 lg:col-span-3 flex flex-col min-h-0 max-h-full">
-            <div className="space-y-6 overflow-y-auto custom-scrollbar pr-2 flex-1 min-h-0">
+            <div className="flex flex-col gap-3 flex-1 min-h-0">
               {/* Past Projects Section */}
               {(isLoadingPastProjects || pastProjects.length > 0) && (
-                <Card className="border-slate-800/50 bg-slate-900/50 backdrop-blur-xl shadow-2xl">
+                <Card className="shrink-0 border-slate-800/50 bg-slate-900/50 backdrop-blur-xl shadow-2xl">
                   <CardHeader className="pb-3">
                     <div className="flex items-center justify-between gap-3">
                       <button
@@ -1263,161 +1423,42 @@ export default function Home() {
                 </Card>
               )}
 
-              <Card className="border-slate-800/50 bg-slate-900/50 backdrop-blur-xl shadow-2xl ">
-                <CardHeader className="pb-4">
-                  <div className="flex items-center gap-2">
-                    <div className="p-2 bg-blue-500/10 rounded-lg">
-                      <MessageSquare className="w-5 h-5 text-blue-400" />
-                    </div>
-                    <div>
-                      <CardTitle className="text-sm text-slate-100">
-                        AI System Architect
-                      </CardTitle>
-                      <CardDescription className="text-slate-400 text-xs">
-                        Chat to generate blueprints or request evaluations
-                      </CardDescription>
-                    </div>
-                  </div>
-                </CardHeader>
-                <CardContent className="space-y-4">
-                  {/* <div className="flex items-center gap-2">
-                  <span className="text-xs uppercase tracking-wider text-slate-500">
-                    Mode
-                  </span>
-                  <select
-                    value={chatMode}
-                    onChange={(event) =>
-                      setChatMode(event.target.value as ChatMode)
-                    }
-                    className="flex-1 bg-slate-950/70 border border-slate-800 rounded-lg px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500/40"
-                  >
-                    <option value="generate">Generate architecture</option>
-                    <option value="evaluate">Evaluate current design</option>
-                  </select>
-                </div> */}
-                  <div
-                    ref={chatListRef}
-                    className="h-40 overflow-y-auto space-y-3 pr-2"
-                  >
-                    {messages.length ? (
-                      messages.map((msg) => {
-                        const isAssistant = msg.role === "assistant";
-                        return (
-                          <div
-                            key={msg.id}
-                            className={`rounded-xl border px-3 py-2 text-sm whitespace-pre-wrap ${
-                              isAssistant
-                                ? "bg-slate-900/80 border-slate-800 text-slate-200"
-                                : "bg-blue-500/10 border-blue-500/30 text-blue-100"
-                            }`}
-                          >
-                            <div className="flex items-center justify-between text-[10px] uppercase tracking-wider mb-1 text-slate-500">
-                              <span>{isAssistant ? "Helix AI" : "You"}</span>
-                              <span>
-                                {msg.mode === "generate" && !isAssistant
-                                  ? "Generate"
-                                  : msg.mode === "evaluate" && isAssistant
-                                  ? "Evaluate"
-                                  : "Cuurent Contex"}
-                              </span>
-                            </div>
-                            <p className="leading-relaxed whitespace-pre-wrap">
-                              {msg.content}
-                            </p>
-                            <div className="mt-2 text-[10px] text-slate-500">
-                              {new Date(msg.timestamp).toLocaleTimeString([], {
-                                hour: "2-digit",
-                                minute: "2-digit",
-                              })}
-                            </div>
-                          </div>
-                        );
-                      })
-                    ) : (
-                      <div className="rounded-sm border border-slate-800 bg-slate-950/70 p-2 text-sm text-slate-500">
-                        Describe the platform you want to build to generate a
-                        fresh design, or to iterate on an existing architecture.
-                      </div>
-                    )}
-                    {isChatting && (
-                      <div className="flex items-center gap-2 text-xs text-slate-500">
-                        <Loader2 className="w-3 h-3 animate-spin" />
-                        Thinking...
-                      </div>
-                    )}
-                  </div>
-                </CardContent>
-                <CardFooter>
-                  <form
-                    onSubmit={handleChatSubmit}
-                    className="w-full space-y-3"
-                  >
-                    <div className="relative">
-                      <Textarea
-                        value={chatInput}
-                        onChange={(event) => setChatInput(event.target.value)}
-                        rows={3}
-                        placeholder={
-                          tokenQuota && tokenQuota.tokensLeft <= 0
-                            ? "Token limit reached. Please support the project to continue..."
-                            : chatMode === "generate"
-                            ? "Describe the system you need..."
-                            : "Ask for feedback, risks, or improvements..."
-                        }
-                        disabled={
-                          isChatting ||
-                          (tokenQuota ? tokenQuota.tokensLeft <= 0 : false)
-                        }
-                        className={`bg-slate-950/60 border-slate-800 text-slate-200 placeholder:text-slate-600 focus:border-blue-500/50 focus:ring-blue-500/20 resize-none ${
-                          tokenQuota && tokenQuota.tokensLeft <= 0
-                            ? "cursor-not-allowed opacity-50"
-                            : ""
-                        }`}
-                        title={
-                          tokenQuota && tokenQuota.tokensLeft <= 0
-                            ? "You have reached token limit. Please support the project to continue."
-                            : undefined
-                        }
-                      />
-                    </div>
-                    <div className="flex items-center justify-between text-xs text-slate-500">
-                      <span>Shift + Enter for newline</span>
-                      <Button
-                        type="submit"
-                        disabled={
-                          isChatting ||
-                          !chatInput.trim() ||
-                          (tokenQuota ? tokenQuota.tokensLeft <= 0 : false)
-                        }
-                        className="bg-blue-600 hover:bg-blue-500 text-white"
-                        title={
-                          tokenQuota && tokenQuota.tokensLeft <= 0
-                            ? "You have reached token limit. Please support the project to continue."
-                            : undefined
-                        }
-                      >
-                        {isChatting ? (
-                          <>
-                            <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                            Sending...
-                          </>
-                        ) : (
-                          <>
-                            <Send className="w-4 h-4 mr-2" />
-                            Send
-                          </>
-                        )}
-                      </Button>
-                    </div>
-                  </form>
-                </CardFooter>
-              </Card>
+              <div className="min-h-0 flex-1">
+                <ArchitectPanel
+                  messages={messages}
+                  isChatting={isChatting}
+                  chatInput={chatInput}
+                  onChatInputChange={setChatInput}
+                  onSubmit={(e) => handleChatSubmit(e)}
+                  chatMode={chatMode}
+                  onChatModeChange={setChatMode}
+                  tokensExhausted={Boolean(tokenQuota && tokenQuota.tokensLeft <= 0)}
+                  hasArchitecture={Boolean(architecture?.services?.length)}
+                  currentMaxRps={scalabilityMetrics?.max_rps}
+                  isOptimizing={isOptimizing}
+                  isSimulating={isSimulating}
+                  onFocusComponent={handleFocusComponent}
+                  onSimulate={() => {
+                    setActiveTab("simulation");
+                    handleSimulate();
+                  }}
+                  onReview={handleReview}
+                  onOptimize={handleOptimize}
+                  onApplyAgentRun={handleApplyAgentRun}
+                  onDiscardAgentRun={handleDiscardAgentRun}
+                  listRef={chatListRef}
+                />
+              </div>
             </div>
           </div>
 
           {/* Right Section - Visualization */}
           <div className="md:col-span-8 lg:col-span-9 min-h-0">
-            <Tabs defaultValue="design" className="h-full flex flex-col">
+            <Tabs
+              value={activeTab}
+              onValueChange={setActiveTab}
+              className="h-full flex flex-col"
+            >
               <div className="flex items-center justify-between mb-2">
                 <TabsList className="bg-slate-900/50 border border-slate-800">
                   <TabsTrigger
@@ -1464,6 +1505,7 @@ export default function Home() {
                               isSimulating={isSimulating}
                               isGeneratingCode={isGeneratingCode}
                               simulation={scalabilityMetrics}
+                              focusRequest={focusRequest}
                             />
                           </ErrorBoundary>
                         </div>

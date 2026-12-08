@@ -71,6 +71,8 @@ interface DiagramEditorProps {
   isGeneratingCode?: boolean;
   /** Last load-simulation result, shown as a per-node overlay. */
   simulation?: ScalabilityMetrics | null;
+  /** Select and zoom to a node; a new nonce re-triggers the same id. */
+  focusRequest?: { id: string; nonce: number } | null;
 }
 
 const DiagramEditor = ({
@@ -83,6 +85,7 @@ const DiagramEditor = ({
   isSimulating = false,
   isGeneratingCode = false,
   simulation = null,
+  focusRequest = null,
 }: DiagramEditorProps) => {
   const { toast } = useToast();
 
@@ -319,6 +322,24 @@ const DiagramEditor = ({
       return () => clearTimeout(timeoutId);
     }
   }, [processInitialData, setNodes, setEdges, reactFlowInstance]);
+
+  // Focus a node requested from outside (e.g. a component chip in the chat).
+  // Runs after the initial fit-to-view above so it is not overridden.
+  useEffect(() => {
+    if (!focusRequest || !reactFlowInstance) return;
+    const { id } = focusRequest;
+    setNodes((nds) => nds.map((n) => ({ ...n, selected: n.id === id })));
+    const timeoutId = setTimeout(() => {
+      if (!reactFlowInstance.getNode?.(id)) return;
+      reactFlowInstance.fitView({
+        nodes: [{ id }],
+        padding: 1.2,
+        maxZoom: 1.1,
+        duration: 600,
+      });
+    }, 400);
+    return () => clearTimeout(timeoutId);
+  }, [focusRequest, reactFlowInstance, setNodes]);
 
   // Handle Window Resize for Responsive Layout
   useEffect(() => {
