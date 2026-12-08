@@ -39,6 +39,7 @@ import {
   Star,
   Coins,
   MessageSquarePlus,
+  Package,
 } from "lucide-react";
 import DiagramEditorWrapper from "@/components/diagram/DiagramEditor";
 import componentLibrary from "@/components/diagram/componentLibrary.json";
@@ -89,6 +90,13 @@ function toDesignCard(
   };
 }
 
+/**
+ * Per-service code generation is switched off: the spec pack (AGENTS.md,
+ * docs, OpenAPI per service) gives coding agents what they need to write
+ * the real code. Set to true to bring back the Code tab.
+ */
+const CODEGEN_ENABLED = false;
+
 const REVIEW_PROMPT =
   "Review this design: what are the biggest risks, single points of failure and scaling limits? Prioritize the top fixes.";
 
@@ -134,7 +142,9 @@ export default function Home() {
   const [isOptimizing, setIsOptimizing] = useState(false);
   const [activeTab, setActiveTab] = useState("design");
   // Code is generated per backend "service" component.
-  const hasCodeServices = !!architecture?.services?.some((s) => s.type === "service");
+  const hasCodeServices =
+    CODEGEN_ENABLED && !!architecture?.services?.some((s) => s.type === "service");
+  const [isExportingSpec, setIsExportingSpec] = useState(false);
   useEffect(() => {
     if (!hasCodeServices && activeTab === "code") setActiveTab("design");
   }, [hasCodeServices, activeTab]);
@@ -311,7 +321,7 @@ export default function Home() {
     setCodeTemplates([]);
     setIsLoadingCodeTemplates(false);
     // Load saved code templates (if this architecture came from DB)
-    if (dbId) {
+    if (dbId && CODEGEN_ENABLED) {
       setIsLoadingCodeTemplates(true);
       fetch(`/api/code-templates?architectureId=${dbId}`, {
         credentials: "include",
@@ -1056,6 +1066,48 @@ export default function Home() {
     return String(content);
   };
 
+  const handleExportSpecPack = async () => {
+    if (!architecture?.services?.length) return;
+    setIsExportingSpec(true);
+    try {
+      const response = await fetch("/api/spec-pack", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ architecture, simulation: scalabilityMetrics }),
+      });
+      if (!response.ok) {
+        const err = await response.json().catch(() => ({}));
+        throw new Error(err?.error || "Failed to export spec pack");
+      }
+      const filename =
+        response.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/)?.[1] ||
+        "helix-spec.zip";
+      const url = URL.createObjectURL(await response.blob());
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      toast({
+        title: "Spec pack downloaded",
+        description: "Unzip it and give prompts/build.md to Claude Code, Cursor or Copilot.",
+        variant: "success",
+      });
+    } catch (error) {
+      console.error("Error exporting spec pack:", error);
+      toast({
+        title: "Export failed",
+        description: (error as Error).message,
+        variant: "destructive",
+      });
+    } finally {
+      setIsExportingSpec(false);
+    }
+  };
+
   const handleCopyCode = (code: string | object, id: string) => {
     const codeString = contentToString(code);
     navigator.clipboard.writeText(codeString);
@@ -1520,6 +1572,21 @@ export default function Home() {
                     Simulation & Cost
                   </TabsTrigger>
                 </TabsList>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={handleExportSpecPack}
+                  disabled={!architecture?.services?.length || isExportingSpec}
+                  className="group border-slate-700 bg-slate-900/50 text-slate-200 hover:border-blue-500/50 hover:bg-blue-500/10 hover:text-blue-300"
+                  title="Download a spec pack (AGENTS.md, docs, OpenAPI per service) for coding agents"
+                >
+                  {isExportingSpec ? (
+                    <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                  ) : (
+                    <Package className="w-4 h-4 mr-2 transition-transform group-hover:-translate-y-0.5" />
+                  )}
+                  Spec pack
+                </Button>
               </div>
 
               <div className="flex-1 min-h-0 overflow-hidden">

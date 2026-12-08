@@ -16,7 +16,7 @@ Helix doesn't just generate diagrams—it creates **complete, production-ready s
 - **🎨 Interactive Visual Whiteboard**: Drag-and-drop diagram editor with real-time visualization, zoom, pan, and manual editing capabilities
 - **💰 Intelligent Cost Estimation**: Get detailed monthly infrastructure cost breakdowns (compute, storage, network) before you build
 - **⚡ Performance Simulation Engine**: Simulate load testing scenarios with RPS calculations, latency metrics (P95, P99), and scalability predictions
-- **💻 AI Code Generation**: Generate complete boilerplate code for all services (TypeScript/Node.js) with proper structure, Dockerfiles, and API handlers
+- **📐 Spec Pack for Coding Agents**: Download the design as a spec pack (AGENTS.md, architecture and workflow docs, an OpenAPI spec per service, env vars) and hand it to Claude Code, Cursor or Copilot to build the real system
 - **📦 One-Click Project Export**: Download complete Docker-ready projects with docker-compose.yml, README, and all generated code
 - **🔍 Pattern-Based Similarity Search**: Find similar architectures from your past projects using intelligent pattern matching
 - **💬 Conversational AI Assistant**: Iterate on designs through natural language conversations—ask for improvements, evaluate risks, or request modifications
@@ -106,7 +106,22 @@ is saved until you click *Apply* (`lib/agent/`, `POST /api/optimize`).
 - Real-time performance metrics display
 - Scalability predictions
 
-<!-- ### 5. AI Code Generation
+### 5. Spec Pack
+
+The **Spec pack** button (next to the Design / Simulation tabs) downloads a zip built from the
+design, with no model calls:
+
+- `AGENTS.md` (and `CLAUDE.md`): rules and a dependency-ordered build plan for coding agents
+- `docs/architecture.md`: components, connections, Mermaid diagram, scaling and simulated capacity
+- `docs/workflows.md`: end-to-end flows
+- `services/<name>/openapi.json` + `SPEC.md` per backend service, `apps/<name>/SPEC.md` per client
+- `infra/.env.example`: the address every service reads for each dependency
+- `prompts/build.md`: a ready-to-paste prompt
+
+Per-service code generation (the former Code tab) is switched off with `CODEGEN_ENABLED` in
+`app/workspace/page.tsx`; the spec pack replaces it.
+
+<!-- ### 6. AI Code Generation (disabled)
 
 **Generates complete boilerplate for each service:**
 

@@ -75,7 +75,10 @@ export interface ServiceContext {
 
 function envVarFor(dep: ContextNode): string {
   const tech = (dep.technology || "").toLowerCase();
-  const slug = dep.id.toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_|_$/g, "");
+  const full = dep.id.toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_|_$/g, "");
+  // "orders-db" -> ORDERS_DATABASE_URL, not ORDERS_DB_DATABASE_URL.
+  const slug =
+    full.replace(/_(DATABASE|DB|STORE|CACHE|REDIS|QUEUE|STREAM|BROKER|KAFKA|SERVICE|SVC)$/, "") || full;
   switch (dep.type) {
     case "database":
       return /mongo/.test(tech) ? `${slug}_MONGODB_URI` : `${slug}_DATABASE_URL`;

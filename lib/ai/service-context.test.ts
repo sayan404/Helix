@@ -59,7 +59,7 @@ test("collects endpoints, deps, callers and workflow steps", () => {
   assert.deepEqual(
     ctx.dependencies.map((d) => [d.id, d.envVar]),
     [
-      ["orders-db", "ORDERS_DB_DATABASE_URL"],
+      ["orders-db", "ORDERS_DATABASE_URL"],
       ["cache", "CACHE_REDIS_URL"],
       ["events", "EVENTS_KAFKA_BROKERS"],
     ],
@@ -80,7 +80,7 @@ test("renders a readable, bounded prompt block", () => {
   assert.match(text, /POST \/api\/v1\/orders: Create an order/);
   assert.match(text, /request body: \{ items/);
   assert.match(text, /response: 201, 400 \| \{ id, status \}/);
-  assert.match(text, /env ORDERS_DB_DATABASE_URL/);
+  assert.match(text, /env ORDERS_DATABASE_URL/);
   assert.match(text, /\[Checkout\] POST \/api\/v1\/orders/);
 
   const small = renderServiceContext(buildServiceContext(arch, { id: "orders" })!, 50);
