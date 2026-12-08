@@ -43,7 +43,6 @@ import {
 } from "lucide-react";
 import DiagramEditorWrapper from "@/components/diagram/DiagramEditor";
 import componentLibrary from "@/components/diagram/componentLibrary.json";
-import { FolderOpen, Clock } from "lucide-react";
 import { LoadSimulationChart } from "@/components/LoadSimulationChart";
 import { useRouter } from "next/navigation";
 import { useToast } from "@/components/ui/use-toast";
@@ -60,6 +59,7 @@ import {
   type ChatMode,
   type DesignCardData,
 } from "@/components/workspace/ArchitectPanel";
+import { ProjectsBar } from "@/components/workspace/ProjectsBar";
 
 const LOAD_BAR_COLORS: Record<string, string> = {
   ok: "bg-emerald-500",
@@ -162,7 +162,6 @@ export default function Home() {
   } | null>(null);
   const [pastProjects, setPastProjects] = useState<ArchitectureBlueprint[]>([]);
   const [isLoadingPastProjects, setIsLoadingPastProjects] = useState(false);
-  const [isPastProjectsOpen, setIsPastProjectsOpen] = useState(true);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const [collapsedServices, setCollapsedServices] = useState<
     Record<string, boolean>
@@ -237,7 +236,6 @@ export default function Home() {
       .then((data) => {
         if (data?.ok && data?.architectures) {
           // API already returns architectures sorted by newest first
-          // Limit to max 2 projects for display in Past Projects section
           setPastProjects(data.architectures);
         }
       })
@@ -291,7 +289,7 @@ export default function Home() {
           .then((res) => res.json())
           .then((archData) => {
             if (archData?.ok && archData?.architectures) {
-              setPastProjects(archData.architectures.slice(0, 2));
+              setPastProjects(archData.architectures);
             }
           })
           .catch((error) => {
@@ -562,8 +560,7 @@ export default function Home() {
           .then((archData) => {
             if (archData?.ok && archData?.architectures) {
               // API already returns architectures sorted by newest first
-              // Limit to max 2 projects for display in Past Projects section
-              setPastProjects(archData.architectures.slice(0, 2));
+              setPastProjects(archData.architectures);
             }
           })
           .catch((error) => {
@@ -1370,149 +1367,7 @@ export default function Home() {
         <div className="grid grid-cols-1 md:grid-cols-12 gap-2 h-full overflow-hidden">
           {/* Scrolls only on very short screens, so the chat input stays reachable. */}
           <div className="md:col-span-4 lg:col-span-3 flex flex-col min-h-0 max-h-full overflow-y-auto custom-scrollbar">
-            <div className="flex flex-col gap-3 flex-1 min-h-0">
-              {/* Past Projects Section */}
-              {(isLoadingPastProjects || pastProjects.length > 0) && (
-                <Card className="shrink-0 border-slate-800/50 bg-slate-900/50 backdrop-blur-xl shadow-2xl">
-                  <CardHeader className="pb-3">
-                    <div className="flex items-center justify-between gap-3">
-                      <button
-                        onClick={() =>
-                          setIsPastProjectsOpen(!isPastProjectsOpen)
-                        }
-                        className="flex-1 flex items-center justify-between gap-2 group"
-                      >
-                        <div className="flex items-center gap-2.5">
-                          <div className="p-1.5 rounded-lg bg-blue-500/10 group-hover:bg-blue-500/20 transition-colors">
-                            <FolderOpen className="w-4 h-4 text-blue-400 transition-transform duration-300 group-hover:scale-110" />
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <CardTitle className="text-sm font-semibold text-slate-100 group-hover:text-blue-300 transition-colors">
-                              Projects
-                            </CardTitle>
-                            <span className="text-xs font-medium px-1.5 py-0.5 rounded-md bg-slate-800/50 text-slate-400 group-hover:text-slate-300 transition-colors">
-                              {isLoadingPastProjects
-                                ? "…"
-                                : pastProjects.length}
-                            </span>
-                          </div>
-                        </div>
-                        <Button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setMessages([]);
-                            setChatInput("");
-                            setArchitecture(null);
-                            setArchitectureId(null);
-                            // Scroll to chat input
-                            setTimeout(() => {
-                              const chatInput = document.querySelector(
-                                'textarea[placeholder*="Describe"]'
-                              ) as HTMLTextAreaElement;
-                              if (chatInput) {
-                                chatInput.focus();
-                                chatInput.scrollIntoView({
-                                  behavior: "smooth",
-                                  block: "center",
-                                });
-                              }
-                            }, 100);
-                          }}
-                          variant="outline"
-                          size="sm"
-                          className="border-slate-700/50 hover:border-blue-500/50 hover:bg-blue-500/10 text-slate-300 hover:text-blue-400 transition-all duration-200 shadow-sm hover:shadow-md hover:scale-105"
-                          title="Start a new chat"
-                        >
-                          <MessageSquarePlus className="w-4 h-4 mr-1.5" />
-                          <span className="text-xs font-medium">New Chat</span>
-                        </Button>
-                        <div className="transition-transform duration-300 ease-in-out group-hover:scale-110">
-                          {isPastProjectsOpen ? (
-                            <ChevronUp className="w-4 h-4 text-slate-400 group-hover:text-blue-400 transition-colors" />
-                          ) : (
-                            <ChevronDown className="w-4 h-4 text-slate-400 group-hover:text-blue-400 transition-colors" />
-                          )}
-                        </div>
-                      </button>
-                    </div>
-                  </CardHeader>
-                  <div
-                    className={`overflow-hidden transition-all duration-300 ease-in-out ${
-                      isPastProjectsOpen
-                        ? "max-h-[600px] opacity-100"
-                        : "max-h-0 opacity-0"
-                    }`}
-                  >
-                    <CardContent
-                      className={`space-y-2 pt-0 ${
-                        pastProjects.length > 2
-                          ? "overflow-y-auto max-h-[140px]"
-                          : ""
-                      }`}
-                    >
-                      {isLoadingPastProjects ? (
-                        <div className="flex items-center justify-center gap-2 py-4 text-xs text-slate-500">
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          Loading past projects...
-                        </div>
-                      ) : (
-                        pastProjects.map((project) => {
-                          const formatDate = (dateString: string) => {
-                            const date = new Date(dateString);
-                            const now = new Date();
-                            const diffMs = now.getTime() - date.getTime();
-                            const diffDays = Math.floor(
-                              diffMs / (1000 * 60 * 60 * 24)
-                            );
-
-                            if (diffDays === 0) return "Today";
-                            if (diffDays === 1) return "Yesterday";
-                            if (diffDays < 7) return `${diffDays} days ago`;
-                            if (diffDays < 30)
-                              return `${Math.floor(diffDays / 7)} weeks ago`;
-                            if (diffDays < 365)
-                              return `${Math.floor(diffDays / 30)} months ago`;
-                            return date.toLocaleDateString();
-                          };
-
-                          return (
-                            <button
-                              key={project.id}
-                              onClick={() => handleLoadArchitecture(project)}
-                              className="w-full flex flex-col gap-2 p-3 rounded-lg border border-slate-800/50 bg-slate-950/40 hover:bg-blue-500/10 hover:border-blue-500/50 cursor-pointer transition-all duration-200 group text-left shadow-sm hover:shadow-md"
-                            >
-                              <div className="flex items-start justify-between gap-2">
-                                <span className="text-xs font-medium text-slate-200 group-hover:text-blue-300 line-clamp-2 flex-1 transition-colors">
-                                  {project.prompt ||
-                                    project.summary ||
-                                    "Untitled Project"}
-                                </span>
-                              </div>
-                              <div className="flex items-center gap-3 text-[10px] text-slate-500 group-hover:text-slate-400 transition-colors">
-                                <div className="flex items-center gap-1">
-                                  <Clock className="w-3 h-3" />
-                                  <span>{formatDate(project.updated_at)}</span>
-                                </div>
-                                <div className="flex items-center gap-3 ml-auto">
-                                  <div className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-800/30 group-hover:bg-slate-800/50 transition-colors">
-                                    <Server className="w-3 h-3" />
-                                    <span>{project.services.length}</span>
-                                  </div>
-                                  <div className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-800/30 group-hover:bg-slate-800/50 transition-colors">
-                                    <Network className="w-3 h-3" />
-                                    <span>{project.connections.length}</span>
-                                  </div>
-                                </div>
-                              </div>
-                            </button>
-                          );
-                        })
-                      )}
-                    </CardContent>
-                  </div>
-                </Card>
-              )}
-
+            <div className="flex flex-col gap-2 flex-1 min-h-0">
               <div className="min-h-0 flex-1">
                 <ArchitectPanel
                   messages={messages}
@@ -1539,6 +1394,28 @@ export default function Home() {
                   listRef={chatListRef}
                 />
               </div>
+
+              {(isLoadingPastProjects || pastProjects.length > 0) && (
+                <ProjectsBar
+                  projects={pastProjects}
+                  loading={isLoadingPastProjects}
+                  activeId={architectureId}
+                  onOpen={handleLoadArchitecture}
+                  onNewChat={() => {
+                    setMessages([]);
+                    setChatInput("");
+                    setArchitecture(null);
+                    setArchitectureId(null);
+                    setTimeout(() => {
+                      (
+                        document.querySelector(
+                          'textarea[placeholder*="Describe"]'
+                        ) as HTMLTextAreaElement | null
+                      )?.focus();
+                    }, 100);
+                  }}
+                />
+              )}
             </div>
           </div>
 
