@@ -2,11 +2,12 @@
  * Architecture-generation eval harness.
  *
  *   pnpm eval                                   # all cases, configured models
- *   pnpm eval --models gemini-2.5-flash,gemini-2.5-pro --judge
+ *   pnpm eval --models gemini-3.6-flash,gemini-3.8-flash --judge
+ *   pnpm eval --models claude-sonnet-5-5,gemini-3.6-flash --limit 5
  *   pnpm eval --cases chat-app,ecommerce --runs 3
  *
  * Options:
- *   --models a,b      smart models to compare (default: GEMINI_MODEL_SMART or app default)
+ *   --models a,b      smart models to compare, Gemini or Claude (default: the app's smart model)
  *   --fast-model m    model for the prompt-analysis step (default: app default)
  *   --cases a,b       only these case ids
  *   --limit n         only the first n cases
@@ -71,6 +72,24 @@ function describeError(e: unknown): string {
   return `${err?.message || String(e)}${detail}`;
 }
 
+/**
+ * A 429 whose quota is per day (e.g. free tier's requests/day): further calls
+ * to that model are pointless until it resets. Returns a short description.
+ */
+function dailyQuotaExhausted(e: unknown): string | null {
+  const cause = (e as { cause?: { status?: number; message?: string } })?.cause;
+  const msg = cause?.message || (e as Error)?.message || "";
+  if (cause?.status !== 429 && !/\b429\b/.test(msg)) return null;
+  if (!/PerDay|per day/i.test(msg)) return null;
+  const limit = msg.match(/"quotaValue":"(\d+)"/)?.[1];
+  // "Please retry in 18h33m15.97s" -> "18h33m"
+  const retry = msg.match(/retry in ((?:\d+h)?(?:\d+m)?)/)?.[1];
+  return (
+    `daily quota exhausted${limit ? ` (${limit} requests/day)` : ""}` +
+    (retry ? `, resets in ~${retry}` : "")
+  );
+}
+
 async function pool<T>(items: T[], n: number, fn: (t: T) => Promise<void>) {
   let i = 0;
   await Promise.all(
@@ -81,13 +100,13 @@ async function pool<T>(items: T[], n: number, fn: (t: T) => Promise<void>) {
 }
 
 async function main() {
-  if (!process.env.GEMINI_API_KEY) {
-    console.error("GEMINI_API_KEY is not set (add it to .env.local).");
+  if (!process.env.GEMINI_API_KEY && !process.env.ANTHROPIC_API_KEY) {
+    console.error("Set GEMINI_API_KEY or ANTHROPIC_API_KEY (in .env.local or .env).");
     process.exit(1);
   }
 
   // Import after env is loaded: the client reads the key at import time.
-  const { generateArchitecture, generateJson } = await import("@/lib/ai/gemini-client");
+  const { generateArchitecture, generateJson, AI_MODELS, AI_PROVIDER } = await import("@/lib/ai/gemini-client");
 
   let cases: EvalCase[] = JSON.parse(readFileSync(join(here, "cases.json"), "utf8"));
   const only = list(arg("cases"));
@@ -95,7 +114,7 @@ async function main() {
   const limit = Number(arg("limit"));
   if (limit > 0) cases = cases.slice(0, limit);
 
-  const models = list(arg("models")) || [process.env.GEMINI_MODEL_SMART || "gemini-2.5-flash"];
+  const models = list(arg("models")) || [AI_MODELS.smart];
   const fastModel = arg("fast-model");
   const runs = Math.max(1, Number(arg("runs")) || 1);
   const concurrency = Math.max(1, Number(arg("concurrency")) || 3);
@@ -106,13 +125,34 @@ async function main() {
     cases.flatMap((c) => Array.from({ length: runs }, (_, run) => ({ model, c, run })))
   );
   console.log(`Running ${jobs.length} generations (${cases.length} cases × ${models.length} models × ${runs} runs)…`);
+  console.log(`Provider: ${AI_PROVIDER}. Prompt analysis: ${fastModel || AI_MODELS.fast}. Design: ${models.join(", ")}.`);
 
   const results: RunResult[] = [];
   let done = 0;
+  // Models whose daily quota ran out: skip their remaining jobs.
+  const exhausted = new Map<string, string>();
+  const failure = (base: { model: string; caseId: string; run: number }, error: string, ms: number): RunResult => ({
+    ...base,
+    ok: false,
+    error,
+    ms,
+    tokens: 0,
+    services: 0,
+    repairAttempts: 0,
+    autoFixed: 0,
+    warnings: [],
+    checks: [],
+    checkScore: 0,
+  });
 
   await pool(jobs, concurrency, async ({ model, c, run }) => {
     const t0 = Date.now();
     const base = { model, caseId: c.id, run };
+    if (exhausted.has(model)) {
+      results.push(failure(base, `skipped: ${exhausted.get(model)}`, 0));
+      done++;
+      return;
+    }
     try {
       const res = await generateArchitecture(c.prompt, undefined, {
         smartModel: model,
@@ -147,19 +187,16 @@ async function main() {
       }
       results.push(r);
     } catch (e) {
-      results.push({
-        ...base,
-        ok: false,
-        error: describeError(e),
-        ms: Date.now() - t0,
-        tokens: 0,
-        services: 0,
-        repairAttempts: 0,
-        autoFixed: 0,
-        warnings: [],
-        checks: [],
-        checkScore: 0,
-      });
+      const quota = dailyQuotaExhausted(e);
+      if (quota && !exhausted.has(model)) {
+        exhausted.set(model, quota);
+        console.warn(
+          `\n${model}: ${quota}. Skipping its remaining cases. ` +
+            "Try another model (each has its own free quota), e.g. --models gemini-3.8-flash, " +
+            "or enable billing on the API key.\n"
+        );
+      }
+      results.push(failure(base, quota ? `ERROR ${quota}` : describeError(e), Date.now() - t0));
     }
     done++;
     const last = results[results.length - 1];

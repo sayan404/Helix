@@ -15,6 +15,7 @@
     "db:baseline": "node ./scripts/db-baseline.mjs"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.18.0",
     "@google/genai": "^3.8.0",
     "@neondatabase/serverless": "^1.0.2",
     "@radix-ui/react-dialog": "^1.0.5",

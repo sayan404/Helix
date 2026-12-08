@@ -439,16 +439,23 @@ _Example: A $10 contribution gives you 12,750 tokens!_
    The essentials:
 
    ```bash
-   # Required
-   GEMINI_API_KEY=your_gemini_api_key_here
+   # Required: a key for the AI provider you use
+   GEMINI_API_KEY=your_gemini_api_key_here        # Google Gemini (default provider)
+   # AI_PROVIDER=anthropic                        # use Claude models instead
+   # ANTHROPIC_API_KEY=your_anthropic_api_key
    JWT_SECRET=a_long_random_string   # required in production (openssl rand -base64 32)
    AUTH_TOKEN_NAME=auth-token        # must match the session cookie name
 
    # Optional: AI tuning
-   GEMINI_MODEL_FAST=gemini-2.5-flash-lite   # prompt analysis, code generation
-   GEMINI_MODEL_SMART=gemini-2.5-flash       # architecture design, evaluation
-   GEMINI_MODEL_CODE=gemini-2.5-flash-lite   # per-service code generation (defaults to FAST)
+   GEMINI_MODEL_FAST=gemini-3.5-flash-lite   # prompt analysis
+   GEMINI_MODEL_SMART=gemini-3.6-flash       # architecture design, evaluation, optimizer agent
+   GEMINI_MODEL_CODE=gemini-3.5-flash-lite   # per-service code generation (defaults to FAST)
    AI_MAX_REPAIR_ATTEMPTS=1                  # times the model may fix its own invalid output
+   # With AI_PROVIDER=anthropic (defaults shown):
+   ANTHROPIC_MODEL_FAST=claude-haiku-5-5     # prompt analysis
+   ANTHROPIC_MODEL_SMART=claude-sonnet-5-5   # architecture design, evaluation, optimizer agent
+   ANTHROPIC_MODEL_CODE=claude-haiku-5-5     # per-service code generation (defaults to FAST)
+   ANTHROPIC_EFFORT=medium                   # thinking effort for design/agent: low|medium|high|xhigh|max
 
    # Optional: Database (for persistence)
    DATABASE_URL=postgresql://user:password@localhost:5432/helix
@@ -827,8 +834,8 @@ _Built with ❤️ using Next.js, TypeScript, and Google Gemini AI_
 
 ```bash
 pnpm test                 # unit tests (schema/graph validation, simulator, eval scoring)
-pnpm eval                 # generate all benchmark designs and score them (needs GEMINI_API_KEY)
-pnpm eval --models gemini-2.5-flash,gemini-2.5-pro --judge   # compare models, add LLM-judge scores
+pnpm eval                 # generate all benchmark designs and score them (uses the configured provider)
+pnpm eval --models gemini-3.6-flash,gemini-3.8-flash --judge   # compare models, add LLM-judge scores
 pnpm eval --cases chat-app,ecommerce --runs 3                # focus on a few cases, repeat for variance
 ```
 

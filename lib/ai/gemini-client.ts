@@ -21,22 +21,64 @@ import {
   type ArchitectureOutput,
   type PromptAnalysis,
 } from "@/lib/ai/architecture-schema";
+import {
+  claudeCall,
+  claudeToolTurn,
+  isClaudeModel,
+  type ClaudeEffort,
+} from "@/lib/ai/anthropic-client";
 
-// The client gets the API key from the environment variable `GEMINI_API_KEY`.
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-});
+// Created on first use (reads GEMINI_API_KEY), so Claude-only setups need no
+// Gemini key.
+let gemini: GoogleGenAI | null = null;
+function geminiClient(): GoogleGenAI {
+  gemini ??= new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+  return gemini;
+}
+
+// Provider: AI_PROVIDER=anthropic (or "claude") switches the default models
+// to Claude. Any call can still name a model from either provider: model ids
+// starting with "claude-" go to Anthropic, everything else to Gemini.
+export const AI_PROVIDER: "gemini" | "anthropic" = /^(anthropic|claude)$/i.test(
+  process.env.AI_PROVIDER || ""
+)
+  ? "anthropic"
+  : "gemini";
 
 // Model routing: a cheap model for light tasks, a stronger one for design.
 // Override per deployment without a code change.
-const MODELS = {
-  fast: process.env.GEMINI_MODEL_FAST || "gemini-2.5-flash-lite",
-  smart: process.env.GEMINI_MODEL_SMART || "gemini-2.5-flash",
-  code:
-    process.env.GEMINI_MODEL_CODE ||
-    process.env.GEMINI_MODEL_FAST ||
-    "gemini-2.5-flash-lite",
-};
+const MODELS =
+  AI_PROVIDER === "anthropic"
+    ? {
+        fast: process.env.ANTHROPIC_MODEL_FAST || "claude-haiku-5-5",
+        smart: process.env.ANTHROPIC_MODEL_SMART || "claude-sonnet-5-5",
+        code:
+          process.env.ANTHROPIC_MODEL_CODE ||
+          process.env.ANTHROPIC_MODEL_FAST ||
+          "claude-haiku-5-5",
+      }
+    : {
+        fast: process.env.GEMINI_MODEL_FAST || "gemini-3.5-flash-lite",
+        smart: process.env.GEMINI_MODEL_SMART || "gemini-3.6-flash",
+        code:
+          process.env.GEMINI_MODEL_CODE ||
+          process.env.GEMINI_MODEL_FAST ||
+          "gemini-3.5-flash-lite",
+      };
+
+/** The models in use (for logs and evals). */
+export const AI_MODELS: Readonly<typeof MODELS> = MODELS;
+
+// Claude effort: light tasks run at "low"; design, review and the optimizer at
+// ANTHROPIC_EFFORT (default "medium").
+const CLAUDE_EFFORT: ClaudeEffort = (
+  ["low", "medium", "high", "xhigh", "max"] as const
+).includes(process.env.ANTHROPIC_EFFORT as ClaudeEffort)
+  ? (process.env.ANTHROPIC_EFFORT as ClaudeEffort)
+  : "medium";
+function claudeEffortFor(model: string): ClaudeEffort {
+  return model === MODELS.fast || model === MODELS.code ? "low" : CLAUDE_EFFORT;
+}
 
 // How many times the model may be asked to fix its own invalid output.
 const MAX_REPAIR_ATTEMPTS = Math.max(
@@ -126,7 +168,20 @@ function addUsage(into: TokenUsage, add: TokenUsage): TokenUsage {
 interface ModelCallResult {
   text: string;
   usage: TokenUsage;
-  response: GenerateContentResponse;
+  /** Gemini's raw response (absent for Claude models). */
+  response?: GenerateContentResponse;
+}
+
+/** Gemini-shaped contents (a prompt string or text-only turns) to Claude messages. */
+function toClaudeTextMessages(contents: ContentListUnion) {
+  if (typeof contents === "string") {
+    return [{ role: "user" as const, content: contents }];
+  }
+  const list = (Array.isArray(contents) ? contents : [contents]) as Content[];
+  return list.map((c) => ({
+    role: c.role === "model" ? ("assistant" as const) : ("user" as const),
+    content: (c.parts || []).map((p) => p.text || "").join(""),
+  }));
 }
 
 /**
@@ -140,11 +195,24 @@ async function callModel(opts: {
   jsonSchema?: unknown;
   config?: GenerateContentConfig;
 }): Promise<ModelCallResult> {
-  const maxAttempts = 3;
+  if (isClaudeModel(opts.model)) {
+    const system = opts.config?.systemInstruction;
+    const res = await claudeCall({
+      model: opts.model,
+      messages: toClaudeTextMessages(opts.contents),
+      system: typeof system === "string" ? system : undefined,
+      jsonSchema: opts.jsonSchema,
+      effort: claudeEffortFor(opts.model),
+    });
+    return { text: res.text, usage: res.usage };
+  }
+
+  // Overloads (503) usually clear within seconds; give them ~10s in total.
+  const maxAttempts = 4;
 
   for (let attempt = 1; ; attempt++) {
     try {
-      const response = await ai.models.generateContent({
+      const response = await geminiClient().models.generateContent({
         model: opts.model,
         contents: opts.contents,
         config: opts.jsonSchema
@@ -188,15 +256,22 @@ async function callModel(opts: {
       return { text, usage, response };
     } catch (e) {
       if (!isModelOverloaded(e) || attempt >= maxAttempts) throw e;
-      // Exponential backoff with small jitter: ~800ms, 1600ms.
-      const base = 800 * Math.pow(2, attempt - 1);
-      await sleep(base + Math.floor(Math.random() * 250));
+      // Exponential backoff with jitter: ~1.5s, 3s, 6s.
+      const base = 1500 * Math.pow(2, attempt - 1);
+      await sleep(base + Math.floor(Math.random() * 500));
     }
   }
 }
 
 function toServiceError(error: unknown, fallbackMessage: string): Error {
   if (error instanceof AIServiceUnavailableError) return error;
+  if (extractHttpStatus(error) === 404) {
+    // Usually a retired or misspelled model id: make the fix obvious in logs.
+    console.error(
+      `[AI] Model not found or retired (${MODELS.fast} / ${MODELS.smart} / ${MODELS.code}). ` +
+        `Update the ${AI_PROVIDER === "anthropic" ? "ANTHROPIC" : "GEMINI"}_MODEL_FAST / _SMART / _CODE settings to a model your key can use.`
+    );
+  }
   if (isModelOverloaded(error)) {
     return new AIServiceUnavailableError(
       "The AI model is overloaded. Please try again in a moment.",
@@ -291,7 +366,14 @@ Output ONLY valid JSON, no markdown, no code fences.`;
       enhancedDescription.enhanced_description = prompt;
     }
   } catch (error) {
-    console.error("Error analyzing prompt, using original:", error);
+    // Analysis is an optional enrichment step: degrade quietly and keep going.
+    if (isModelOverloaded(error)) {
+      console.warn(
+        `[AI] Prompt analysis skipped: ${MODELS.fast} is overloaded (503). Using the original prompt.`
+      );
+    } else {
+      console.error("Error analyzing prompt, using original:", error);
+    }
     enhancedDescription = DEFAULT_ANALYSIS(prompt);
   }
 
@@ -665,7 +747,12 @@ Return ONLY the JSON.`;
     console.error("[AI] Architecture output unusable:", check.problems);
     throw new Error("Model returned an invalid architecture");
   } catch (error) {
-    console.error("Error generating architecture:", error);
+    if (extractHttpStatus(error) === 429) {
+      // Quota/rate limit: the stack trace adds nothing, the message is enough.
+      console.warn(`[AI] Rate limit or quota exceeded (429) for ${smartModel}.`);
+    } else {
+      console.error("Error generating architecture:", error);
+    }
     throw toServiceError(error, "Failed to generate architecture");
   }
 }
@@ -706,9 +793,25 @@ export async function generateWithTools(opts: {
   model?: string;
   forceToolCall?: boolean;
 }): Promise<ToolTurn> {
+  const model = opts.model || MODELS.smart;
   try {
+    if (isClaudeModel(model)) {
+      const turn = await claudeToolTurn({
+        model,
+        contents: opts.contents,
+        tools: opts.functionDeclarations,
+        system: opts.systemInstruction,
+        effort: CLAUDE_EFFORT,
+      });
+      return {
+        content: turn.content as Content,
+        calls: turn.calls,
+        text: turn.text,
+        usage: turn.usage,
+      };
+    }
     const res = await callModel({
-      model: opts.model || MODELS.smart,
+      model,
       contents: opts.contents,
       config: {
         systemInstruction: opts.systemInstruction,
@@ -718,13 +821,13 @@ export async function generateWithTools(opts: {
           : undefined,
       },
     });
-    const content = res.response.candidates?.[0]?.content || {
+    const content = res.response?.candidates?.[0]?.content || {
       role: "model",
       parts: [{ text: res.text }],
     };
     return {
       content: { ...content, role: "model" },
-      calls: res.response.functionCalls || [],
+      calls: res.response?.functionCalls || [],
       text: res.text,
       usage: res.usage,
     };
