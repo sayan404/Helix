@@ -797,3 +797,17 @@
 .load-dial:focus-visible::-webkit-slider-thumb {
   box-shadow: 0 0 0 4px color-mix(in srgb, var(--dial-accent, #6366f1) 45%, transparent);
 }
+
+/* Connection handles only when they can be used: on hover, selection or
+   while drawing a connection. Always-visible dots add noise to big designs. */
+.react-flow__node .react-flow__handle {
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+.react-flow__node:hover .react-flow__handle,
+.react-flow__node.selected .react-flow__handle,
+.react-flow__handle.connectingfrom,
+.react-flow__handle.connectingto,
+.react-flow__handle.valid {
+  opacity: 1;
+}

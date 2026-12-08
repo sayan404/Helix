@@ -54,7 +54,8 @@ import CustomNode, {
 import { AddComponentPopover, type NewComponent } from "./AddComponentPopover";
 import { kindOf } from "@/lib/roles";
 import { PropertiesPanel } from "./PropertiesPanel";
-import { getLayoutedElements } from "./utils/layout";
+import { getTieredLayout } from "./utils/layout";
+import { DiagramLanes, DiagramLegend } from "./DiagramLanes";
 import { DiagramFxContext, flowEdgeTypes, type DiagramFx } from "./FlowEdge";
 import { LoadTestPanel } from "./LoadTestPanel";
 import { nodeLoadsAt } from "@/lib/sim/live-load";
@@ -135,6 +136,7 @@ const DiagramEditor = ({
 
   // Hover spotlight: the hovered node and its direct neighbours.
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
   // Dark Mode State
   const [isDarkMode, setIsDarkMode] = useState(() => {
     if (typeof window !== "undefined") {
@@ -180,7 +182,8 @@ const DiagramEditor = ({
       sourceHandle: "source-bottom", // Default to bottom source
       targetHandle: "target-top", // Default to top target
       label: conn.protocol,
-      type: "smoothstep",
+      // Curves read better than right angles once lines attach on facing sides.
+      type: "default",
       animated: conn.type === "async",
       style: {
         stroke: conn.type === "async" ? "#f97316" : "#64748b",
@@ -193,7 +196,7 @@ const DiagramEditor = ({
       data: { ...conn },
     }));
 
-    const laid = getLayoutedElements(nodes, edges);
+    const laid = getTieredLayout(nodes, edges);
     // Entrance stagger, top to bottom: the design "builds" itself.
     const order = [...laid.nodes].sort(
       (a, b) => a.position.y - b.position.y || a.position.x - b.position.x
@@ -219,9 +222,13 @@ const DiagramEditor = ({
         if (e.source === hoveredId) focusIds.add(e.target);
         if (e.target === hoveredId) focusIds.add(e.source);
       }
+    } else if (hoveredEdgeId) {
+      const e = edges.find((x) => x.id === hoveredEdgeId);
+      if (e) focusIds = new Set([e.source, e.target]);
     }
     return {
       hoveredId,
+      hoveredEdgeId,
       focusIds,
       load: showLoad ? loadByNode : null,
       dense: edges.length > 60,
@@ -230,7 +237,7 @@ const DiagramEditor = ({
           ? liveRps / simulation.max_rps
           : null,
     };
-  }, [hoveredId, edges, showLoad, loadByNode, liveRps, simulation]);
+  }, [hoveredId, hoveredEdgeId, edges, showLoad, loadByNode, liveRps, simulation]);
 
   // Selection State
   const [selectedElement, setSelectedElement] = useState<{
@@ -426,7 +433,7 @@ const DiagramEditor = ({
           return addEdge(
             {
               ...params,
-              type: "smoothstep",
+              type: "default",
               markerEnd: { type: MarkerType.ArrowClosed },
               style: { strokeWidth: 2, stroke: "#64748b" },
             },
@@ -613,8 +620,8 @@ const DiagramEditor = ({
 
   const onLayout = useCallback(
     (direction: string) => {
-      const { nodes: layoutedNodes, edges: layoutedEdges } =
-        getLayoutedElements(nodes, edges, direction);
+      void direction;
+      const { nodes: layoutedNodes, edges: layoutedEdges } = getTieredLayout(nodes, edges);
       setNodes([...layoutedNodes]);
       setEdges([...layoutedEdges]);
     },
@@ -879,6 +886,7 @@ const DiagramEditor = ({
     // finished design rather than an animation frame.
     wrapper.classList.add("rf-snapshot");
     setHoveredId(null);
+    setHoveredEdgeId(null);
     try {
       // Two frames: let the hover reset and the class apply before capture.
       for (let i = 0; i < 2; i++) {
@@ -1053,12 +1061,20 @@ const DiagramEditor = ({
               edgeTypes={flowEdgeTypes}
               onNodeMouseEnter={(_, node) => setHoveredId(node.id)}
               onNodeMouseLeave={() => setHoveredId(null)}
+              onEdgeMouseEnter={(_, edge) => setHoveredEdgeId(edge.id)}
+              onEdgeMouseLeave={() => setHoveredEdgeId(null)}
               onNodeDragStart={() => setHoveredId(null)}
               attributionPosition="bottom-right"
               defaultViewport={{ x: 0, y: 0, zoom: 0.7 }}
               className="transition-colors duration-300"
             >
               <Background color={isDarkMode ? "#374151" : "#e2e8f0"} gap={16} />
+              <DiagramLanes />
+              {nodes.length > 0 && (
+                <Panel position="bottom-center">
+                  <DiagramLegend />
+                </Panel>
+              )}
               <Controls className="bg-white dark:bg-gray-800 shadow-md border border-gray-200 dark:border-gray-700 rounded-md fill-gray-600 dark:fill-gray-300" />
               <MiniMap
                 nodeStrokeColor={(n) => {

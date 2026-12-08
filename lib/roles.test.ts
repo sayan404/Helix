@@ -40,6 +40,16 @@ test("an unknown role falls back to the technology, then to service", () => {
   assert.equal(kindOf("thing", "Bun + Hono"), "service");
 });
 
+test("a generic 'service' defers to technology that is clearly ops, third-party or storage", () => {
+  assert.equal(kindOf("service", "Prometheus, Grafana, Loki"), "ops");
+  assert.equal(kindOf("service", "Kubernetes"), "ops");
+  assert.equal(kindOf("service", "Stripe"), "external");
+  assert.equal(kindOf("service", "S3-compatible Object Storage"), "storage");
+  assert.equal(kindOf("service", "Node.js (TypeScript) + Express"), "service");
+  // An explicit specific role is never overridden.
+  assert.equal(kindOf("database", "Kubernetes operator"), "database");
+});
+
 test("guessRole reads a name or a technology", () => {
   assert.equal(guessRole("Supabase"), "database");
   assert.equal(guessRole("Temporal"), "queue");

@@ -1,10 +1,14 @@
-import React, { createContext, memo, useContext } from "react";
+import React, { createContext, memo, useCallback, useContext } from "react";
 import {
   BaseEdge,
   EdgeProps,
+  Position,
   getBezierPath,
   getSmoothStepPath,
   getStraightPath,
+  useStore,
+  type Node,
+  type ReactFlowState,
 } from "reactflow";
 import type { NodeLoad } from "./CustomNode";
 
@@ -14,6 +18,8 @@ import type { NodeLoad } from "./CustomNode";
  */
 export interface DiagramFx {
   hoveredId: string | null;
+  /** Hovered connection, to show its label and flow. */
+  hoveredEdgeId: string | null;
   /** Hovered node plus its direct neighbours. */
   focusIds: Set<string> | null;
   load: Map<string, NodeLoad> | null;
@@ -25,6 +31,7 @@ export interface DiagramFx {
 
 export const DiagramFxContext = createContext<DiagramFx>({
   hoveredId: null,
+  hoveredEdgeId: null,
   focusIds: null,
   load: null,
   dense: false,
@@ -40,15 +47,48 @@ const COLORS = {
 
 type PathKind = "smoothstep" | "step" | "straight" | "default";
 
-function pathFor(kind: PathKind, p: EdgeProps): [string, number, number] {
-  const args = {
-    sourceX: p.sourceX,
-    sourceY: p.sourceY,
-    targetX: p.targetX,
-    targetY: p.targetY,
-    sourcePosition: p.sourcePosition,
-    targetPosition: p.targetPosition,
+type Anchor = { x: number; y: number; position: Position };
+
+/**
+ * Where a connection meets a component: the middle of the side facing the
+ * other end, so lines take the short way instead of always leaving from the
+ * bottom and entering at the top.
+ */
+function anchor(node: Node, other: Node): Anchor | null {
+  const a = node.positionAbsolute;
+  const b = other.positionAbsolute;
+  if (!a || !b || !node.width || !node.height || !other.width || !other.height) return null;
+  const cx = a.x + node.width / 2;
+  const cy = a.y + node.height / 2;
+  const dx = b.x + other.width / 2 - cx;
+  const dy = b.y + other.height / 2 - cy;
+  // Prefer top/bottom unless the other end is clearly beside this one.
+  if (Math.abs(dy) * 1.6 >= Math.abs(dx) - node.width / 2) {
+    return dy >= 0
+      ? { x: cx, y: a.y + node.height, position: Position.Bottom }
+      : { x: cx, y: a.y, position: Position.Top };
+  }
+  return dx >= 0
+    ? { x: a.x + node.width, y: cy, position: Position.Right }
+    : { x: a.x, y: cy, position: Position.Left };
+}
+
+function useFloatingEnds(p: EdgeProps) {
+  const source = useStore(useCallback((s: ReactFlowState) => s.nodeInternals.get(p.source), [p.source]));
+  const target = useStore(useCallback((s: ReactFlowState) => s.nodeInternals.get(p.target), [p.target]));
+  const s = source && target ? anchor(source, target) : null;
+  const t = source && target ? anchor(target, source) : null;
+  return {
+    sourceX: s?.x ?? p.sourceX,
+    sourceY: s?.y ?? p.sourceY,
+    sourcePosition: s?.position ?? p.sourcePosition,
+    targetX: t?.x ?? p.targetX,
+    targetY: t?.y ?? p.targetY,
+    targetPosition: t?.position ?? p.targetPosition,
   };
+}
+
+function pathFor(kind: PathKind, args: ReturnType<typeof useFloatingEnds>): [string, number, number] {
   if (kind === "straight") {
     const [path, x, y] = getStraightPath(args);
     return [path, x, y];
@@ -72,14 +112,20 @@ function pathFor(kind: PathKind, p: EdgeProps): [string, number, number] {
 function makeFlowEdge(kind: PathKind) {
   const FlowEdge = (props: EdgeProps) => {
     const fx = useContext(DiagramFxContext);
-    const [path, labelX, labelY] = pathFor(kind, props);
+    const ends = useFloatingEnds(props);
+    const [path, labelX, labelY] = pathFor(kind, ends);
 
     const isAsync = !!props.animated;
     const targetLoad = fx.load?.get(props.target);
     const sourceLoad = fx.load?.get(props.source);
     const touchesHover =
-      !!fx.hoveredId && (props.source === fx.hoveredId || props.target === fx.hoveredId);
-    const dimmed = !!fx.hoveredId && !touchesHover;
+      fx.hoveredEdgeId === props.id ||
+      (!!fx.hoveredId && (props.source === fx.hoveredId || props.target === fx.hoveredId));
+    const dimmed = (!!fx.hoveredId || !!fx.hoveredEdgeId) && !touchesHover;
+    // Labels only where you are looking: they are noise across a whole design.
+    const showLabel = touchesHover || !!props.selected;
+    // Flow is calm at rest; it comes alive on the traced path or under load.
+    const lively = touchesHover || fx.intensity != null;
 
     const color =
       targetLoad?.status === "saturated"
@@ -98,7 +144,7 @@ function makeFlowEdge(kind: PathKind) {
     );
     const duration = Math.round((3.2 - 2.2 * util) * 4) / 4;
     const particles =
-      fx.dense && !touchesHover
+      (fx.dense || !lively) && !touchesHover
         ? 1
         : fx.intensity == null
         ? isAsync
@@ -134,7 +180,7 @@ function makeFlowEdge(kind: PathKind) {
           markerEnd={props.markerEnd}
           markerStart={props.markerStart}
           interactionWidth={props.interactionWidth}
-          label={props.label}
+          label={showLabel ? props.label : undefined}
           labelX={labelX}
           labelY={labelY}
           labelStyle={props.labelStyle}
@@ -145,7 +191,9 @@ function makeFlowEdge(kind: PathKind) {
           style={{
             ...props.style,
             stroke: touchesHover ? color : baseStroke,
-            strokeWidth: touchesHover ? 2.5 : (props.style?.strokeWidth as number) || 2,
+            strokeWidth: touchesHover ? 2.5 : 1.5,
+            strokeOpacity: touchesHover ? 1 : 0.7,
+            strokeDasharray: isAsync ? "6 5" : undefined,
             transition: "stroke 200ms ease",
           }}
         />
@@ -153,10 +201,13 @@ function makeFlowEdge(kind: PathKind) {
           Array.from({ length: particles }, (_, i) => (
             <circle
               key={i}
-              r={touchesHover ? 3.5 : 2.5}
+              r={touchesHover ? 3.5 : lively ? 2.5 : 2}
               fill={color}
               className="flow-particle"
-              style={{ filter: `drop-shadow(0 0 3px ${color})` }}
+              style={{
+                filter: `drop-shadow(0 0 3px ${color})`,
+                opacity: lively || touchesHover ? 1 : 0.55,
+              }}
             >
               <animateMotion
                 dur={`${duration.toFixed(2)}s`}

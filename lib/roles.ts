@@ -128,7 +128,7 @@ const ROLE_RULES: Rule[] = [
 // Matched against the lowercased technology when the role says nothing.
 const TECH_RULES: Rule[] = [
   ["external", /\b(stripe|twilio|sendgrid|mailgun|postmark|resend|openai|anthropic|claude|gemini|auth0|clerk|okta|paypal|plaid|segment|mixpanel|algolia|shopify|slack api|firebase auth)\b/],
-  ["ops", /\b(prometheus|grafana|datadog|sentry|loki|jaeger|opentelemetry|otel|github actions|gitlab ci|jenkins|circleci|terraform|argo ?cd|helm|vault|route ?53|new relic|splunk|kibana|pagerduty)\b/],
+  ["ops", /\b(prometheus|grafana|datadog|sentry|loki|jaeger|opentelemetry|otel|github actions|gitlab ci|jenkins|circleci|terraform|argo ?cd|helm|vault|route ?53|new relic|splunk|kibana|pagerduty|kubernetes|k8s|eks|gke|aks)\b/],
   ["mobile", /\b(react native|flutter|swiftui|swift|kotlin multiplatform|expo|ios|android)\b/],
   ["desktop", /\b(electron|tauri)\b/],
   ["frontend", /\b(react|next\.?js|vue|nuxt|angular|svelte|sveltekit|remix|astro|gatsby|solid ?js|htmx)\b/],
@@ -137,16 +137,24 @@ const TECH_RULES: Rule[] = [
   ["gateway", /\b(kong|apigee|api gateway|tyk|krakend|apisix|zuul)\b/],
   ["cache", /\b(redis|memcached?|valkey|dragonfly|hazelcast|keydb)\b/],
   ["queue", /\b(kafka|rabbitmq|amqp|sqs|sns|pub\/?sub|nats|pulsar|kinesis|event ?hubs?|service bus|temporal|celery|bullmq|sidekiq|activemq|redpanda|inngest|eventbridge)\b/],
-  ["storage", /\b(s3|gcs|blob storage|minio|r2|cloud storage|object storage)\b/],
+  ["storage", /\b(s3|gcs|blob storage|minio|r2|cloud storage|object storage|s3-compatible)\b/],
   ["database", /\b(postgres|postgresql|mysql|mariadb|mongo|mongodb|dynamo|dynamodb|cassandra|scylla|cockroach|spanner|sqlite|supabase|planetscale|neon|firestore|couchbase|couchdb|elastic|elasticsearch|opensearch|clickhouse|snowflake|bigquery|redshift|pinecone|weaviate|qdrant|milvus|chroma|pgvector|timescale|influx|neo4j|tidb|fauna|turso|duckdb|databricks|aurora|cosmos ?db)\b/],
 ];
 
 /** How a component behaves, from its (free-form) role and technology. */
 export function kindOf(role: string | undefined | null, technology?: string | null): Kind {
   const r = normalizeRole(role);
+  const t = (technology || "").toLowerCase();
+  // Designs from before roles were open call everything "service"; when the
+  // technology clearly says ops tooling, a third-party API or object storage,
+  // believe the technology.
+  if (r === "service" || !r) {
+    for (const [kind, re] of TECH_RULES) {
+      if ((kind === "ops" || kind === "external" || kind === "storage") && re.test(t)) return kind;
+    }
+  }
   if ((KINDS as readonly string[]).includes(r)) return r as Kind;
   for (const [kind, re] of ROLE_RULES) if (re.test(r)) return kind;
-  const t = (technology || "").toLowerCase();
   for (const [kind, re] of TECH_RULES) if (re.test(t)) return kind;
   return "service";
 }
