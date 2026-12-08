@@ -7,13 +7,15 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
+    "test": "node --test \"lib/**/*.test.ts\" \"evals/**/*.test.ts\"",
+    "eval": "tsx evals/architecture/run.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "db:push": "drizzle-kit push",
     "db:baseline": "node ./scripts/drizzle.config.js"
   },
   "dependencies": {
-    "@google/genai": "^0.3.0",
+    "@google/genai": "^3.8.0",
     "@neondatabase/serverless": "^1.0.2",
     "@radix-ui/react-dialog": "^1.0.5",
     "@radix-ui/react-dropdown-menu": "^2.0.6",
@@ -57,6 +59,7 @@
     "drizzle-kit": "^0.31.8",
     "postcss": "^8.4.35",
     "tailwindcss": "^3.4.1",
+    "tsx": "^4.23.15",
     "typescript": "^5"
   }
 }
