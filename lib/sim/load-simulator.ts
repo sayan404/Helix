@@ -3,6 +3,7 @@ import type {
   ScalabilityMetrics,
   SimulatedNode,
 } from "../types";
+import { CLIENT_KINDS, kindOf, type Kind } from "../roles.ts";
 
 /**
  * Graph-based load model.
@@ -23,7 +24,6 @@ import type {
  * the first component to saturate, not to replace a real load test.
  */
 
-type Kind = SimulatedNode["type"];
 
 interface Profile {
   /** Mean service time in ms at zero load. */
@@ -34,7 +34,6 @@ interface Profile {
   label: string;
 }
 
-const CLIENT_TYPES = new Set(["frontend", "mobile", "desktop"]);
 const CACHE_HIT_RATIO = 0.8;
 const CDN_OFFLOAD_RATIO = 0.5;
 const INTERNET_HOP_MS = 30;
@@ -56,7 +55,8 @@ export function profileFor(
   // A vertically scaled deployment runs fewer, bigger boxes.
   const vertBoost = scaling === "vertical" ? 2 : 1;
 
-  switch (type) {
+  // Roles are free-form; the capacity model follows how the component behaves.
+  switch (kindOf(type, technology)) {
     case "cdn":
       return { serviceMs: 8, capacity: 100_000, instances: 1, label: "CDN edge" };
     case "load-balancer":
@@ -81,6 +81,10 @@ export function profileFor(
       if (/elastic|opensearch/.test(t))
         return { serviceMs: 15, capacity: 2_000, instances: 3, label: "search cluster (3 nodes)" };
       return { serviceMs: 4, capacity: 4_000 * vertBoost, instances: 1, label: "relational DB primary" };
+    case "storage":
+      return { serviceMs: 20, capacity: 20_000, instances: 1, label: "object storage" };
+    case "external":
+      return { serviceMs: 120, capacity: 10_000, instances: 1, label: "third-party API (assumed rate limit)" };
     case "service":
     default: {
       let serviceMs = 15;
@@ -107,6 +111,7 @@ interface Edge {
 interface Model {
   ids: string[];
   byId: Map<string, ArchitectureBlueprint["services"][number]>;
+  kinds: Map<string, Kind>;
   profiles: Map<string, Profile>;
   /** Acyclic adjacency (back edges removed). */
   out: Map<string, Edge[]>;
@@ -124,6 +129,8 @@ function buildModel(arch: ArchitectureBlueprint): Model {
   const services = arch.services || [];
   const byId = new Map(services.map((s) => [s.id, s]));
   const ids = services.map((s) => s.id);
+  const kinds = new Map<string, Kind>(services.map((s) => [s.id, kindOf(s.type, s.technology)]));
+  const kindOfId = (id: string) => kinds.get(id) || "service";
   const profiles = new Map(
     services.map((s) => {
       const p = profileFor(s.type, s.technology, arch.scaling_model);
@@ -149,17 +156,13 @@ function buildModel(arch: ArchitectureBlueprint): Model {
 
   // Entry points: clients; otherwise roots that are not pure data stores;
   // otherwise the first service-like component.
-  let entryIds = ids.filter((id) => CLIENT_TYPES.has(byId.get(id)!.type));
+  const passive = (id: string) =>
+    ["database", "cache", "queue", "storage", "external", "ops"].includes(kindOfId(id));
+  let entryIds = ids.filter((id) => CLIENT_KINDS.has(kindOfId(id)));
+  if (!entryIds.length) entryIds = ids.filter((id) => !indeg.get(id) && !passive(id));
   if (!entryIds.length) {
-    entryIds = ids.filter(
-      (id) =>
-        !indeg.get(id) &&
-        !["database", "cache", "queue"].includes(byId.get(id)!.type)
-    );
-  }
-  if (!entryIds.length) {
-    const first = services.find((s) => !["database", "cache", "queue"].includes(s.type)) || services[0];
-    entryIds = first ? [first.id] : [];
+    const first = ids.find((id) => !passive(id)) || ids[0];
+    entryIds = first ? [first] : [];
   }
   const entries = new Map(entryIds.map((id) => [id, 1 / entryIds.length]));
 
@@ -169,21 +172,20 @@ function buildModel(arch: ArchitectureBlueprint): Model {
   const post: string[] = [];
   const visit = (id: string) => {
     state.set(id, 1);
-    const node = byId.get(id)!;
+    const kind = kindOfId(id);
     const children = raw.get(id) || [];
-    const hasCache = children.some((e) => byId.get(e.to)!.type === "cache");
+    const hasCache = children.some((e) => kindOfId(e.to) === "cache");
     const edges: Edge[] = [];
     for (const e of children) {
       if (state.get(e.to) === 1) continue; // back edge
-      const target = byId.get(e.to)!;
       let weight = 1;
-      if (hasCache && target.type === "database" && e.sync) weight = 1 - CACHE_HIT_RATIO;
-      if (node.type === "cdn") weight = 1 - CDN_OFFLOAD_RATIO;
+      if (hasCache && kindOfId(e.to) === "database" && e.sync) weight = 1 - CACHE_HIT_RATIO;
+      if (kind === "cdn") weight = 1 - CDN_OFFLOAD_RATIO;
       edges.push({
         to: e.to,
         sync: e.sync,
         weight,
-        hopMs: CLIENT_TYPES.has(node.type) ? INTERNET_HOP_MS : INTERNAL_HOP_MS,
+        hopMs: CLIENT_KINDS.has(kind) || kind === "external" ? INTERNET_HOP_MS : INTERNAL_HOP_MS,
       });
       if (!state.has(e.to)) visit(e.to);
     }
@@ -210,11 +212,12 @@ function buildModel(arch: ArchitectureBlueprint): Model {
     for (const e of out.get(id) || []) if (e.sync) onPath.add(e.to);
   }
 
-  return { ids, byId, profiles, out, order, entries, k, onPath };
+  return { ids, byId, kinds, profiles, out, order, entries, k, onPath };
 }
 
-function isServer(type: string) {
-  return !CLIENT_TYPES.has(type);
+/** Components with a capacity: not clients, not ops tooling beside the path. */
+function isServer(kind: Kind | undefined) {
+  return !!kind && !CLIENT_KINDS.has(kind) && kind !== "ops";
 }
 
 interface Evaluation {
@@ -230,8 +233,7 @@ function evaluateAt(m: Model, rps: number): Evaluation {
   let success = 1;
 
   for (const id of m.order) {
-    const type = m.byId.get(id)!.type;
-    if (!isServer(type)) {
+    if (!isServer(m.kinds.get(id))) {
       perNode.set(id, { lambda: 0, rho: 0, waitMs: 0 });
       continue;
     }
@@ -296,6 +298,8 @@ const SUGGESTIONS: Record<string, string> = {
   gateway: "Scale out gateway instances or move rate limiting/auth closer to the edge.",
   "load-balancer": "Add load balancer capacity or use DNS/anycast to spread traffic.",
   cdn: "Raise CDN cache TTLs so more requests are served at the edge.",
+  storage: "Serve objects through a CDN or presigned URLs so reads skip the bucket API.",
+  external: "Check the provider's rate limits; cache responses, batch calls or move them off the request path.",
 };
 
 const round = (n: number, d = 0) => {
@@ -315,7 +319,7 @@ export function simulateArchitecture(
   for (const id of m.order) {
     const node = m.byId.get(id)!;
     const kid = m.k.get(id) || 0;
-    if (!isServer(node.type) || kid <= 0) continue;
+    if (!isServer(m.kinds.get(id)) || kid <= 0) continue;
     const p = m.profiles.get(id)!;
     const limit = (p.capacity * p.instances) / kid;
     if (limit < maxRps) {
@@ -354,7 +358,7 @@ export function simulateArchitecture(
   const atTarget = evaluateAt(m, targetRps);
 
   const nodes: SimulatedNode[] = m.ids
-    .filter((id) => m.k.has(id) && isServer(m.byId.get(id)!.type))
+    .filter((id) => m.k.has(id) && isServer(m.kinds.get(id)))
     .map((id) => {
       const s = m.byId.get(id)!;
       const p = m.profiles.get(id)!;
@@ -410,7 +414,7 @@ export function simulateArchitecture(
       calls_per_request: round(m.k.get(bottleneckId) || 0, 3),
       on_request_path: m.onPath.has(bottleneckId),
       suggestion: m.onPath.has(bottleneckId)
-        ? SUGGESTIONS[bn.type] || SUGGESTIONS.service
+        ? SUGGESTIONS[m.kinds.get(bottleneckId) || "service"] || SUGGESTIONS.service
         : `Asynchronous work: above ${Math.floor(maxRps).toLocaleString("en-US")} RPS this consumer falls behind and its queue backlog grows without bound (requests still succeed). Scale consumers out or batch the work.`,
     },
     nodes,

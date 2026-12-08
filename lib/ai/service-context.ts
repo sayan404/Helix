@@ -1,3 +1,5 @@
+import { kindOf } from "../roles.ts";
+
 /**
  * Builds the slice of an architecture that one service's code generator needs:
  * its endpoints, what it depends on (-> env vars + clients), who calls it,
@@ -79,7 +81,11 @@ function envVarFor(dep: ContextNode): string {
   // "orders-db" -> ORDERS_DATABASE_URL, not ORDERS_DB_DATABASE_URL.
   const slug =
     full.replace(/_(DATABASE|DB|STORE|CACHE|REDIS|QUEUE|STREAM|BROKER|KAFKA|SERVICE|SVC)$/, "") || full;
-  switch (dep.type) {
+  switch (kindOf(dep.type, dep.technology)) {
+    case "external":
+      return `${slug}_API_KEY`;
+    case "storage":
+      return `${slug}_BUCKET_URL`;
     case "database":
       return /mongo/.test(tech) ? `${slug}_MONGODB_URI` : `${slug}_DATABASE_URL`;
     case "cache":

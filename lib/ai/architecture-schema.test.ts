@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   ArchitectureOutputSchema,
   carryOverReplicas,
+  withoutLogos,
   checkArchitectureText,
   parseModelJson,
   sanitizeArchitecture,
@@ -55,15 +56,19 @@ test("reports non-JSON output without throwing", () => {
   }
 });
 
-test("rejects unknown service types with a path in the message", () => {
-  const bad = structuredClone(valid);
-  (bad.services[1] as any).type = "microservice";
-  const r = checkArchitectureText(JSON.stringify(bad));
-  assert.equal(r.ok, false);
-  if (!r.ok) {
-    assert.equal(r.data, undefined);
-    assert.ok(r.problems.some((p) => p.startsWith("services.1.type")));
-  }
+test("accepts any role and normalizes it", () => {
+  const open = structuredClone(valid);
+  (open.services[1] as any).type = "Vector DB";
+  const r = checkArchitectureText(JSON.stringify(open));
+  assert.equal(r.ok, true);
+  if (r.ok) assert.equal(r.data.services[1].type, "vector-db");
+});
+
+test("logos survive iterations but are never shown to the model", () => {
+  const before = { services: [{ id: "a", logo: "si:postgresql", replicas: 3 }, { id: "b" }] };
+  const next = carryOverReplicas({ services: [{ id: "a" }, { id: "b", logo: "si:redis" }] }, before);
+  assert.deepEqual(next.services, [{ id: "a", logo: "si:postgresql", replicas: 3 }, { id: "b", logo: "si:redis" }]);
+  assert.deepEqual(withoutLogos(next).services, [{ id: "a", replicas: 3 }, { id: "b" }]);
 });
 
 test("coerces an unknown scaling model to horizontal", () => {

@@ -24,7 +24,6 @@ import { toPng } from "html-to-image";
 import { v4 as uuidv4 } from "uuid";
 import {
   Layout,
-  Menu,
   X,
   HelpCircle,
   ArrowRight,
@@ -49,11 +48,11 @@ import { ScalabilityMetrics, CodeTemplate } from "@/lib/types";
 import { useToast } from "@/components/ui/use-toast";
 
 import CustomNode, {
-  ComponentLibraryContext,
   SimulationOverlayContext,
   type NodeLoad,
 } from "./CustomNode";
-import { Sidebar } from "./Sidebar";
+import { AddComponentPopover, type NewComponent } from "./AddComponentPopover";
+import { kindOf } from "@/lib/roles";
 import { PropertiesPanel } from "./PropertiesPanel";
 import { getLayoutedElements } from "./utils/layout";
 import { DiagramFxContext, flowEdgeTypes, type DiagramFx } from "./FlowEdge";
@@ -68,7 +67,8 @@ const nodeTypes = {
 
 interface DiagramEditorProps {
   architecture: ArchitectureBlueprint | null;
-  componentLibrary: any[];
+  /** @deprecated Roles are open now; kept so existing callers compile. */
+  componentLibrary?: unknown;
   onSave?: (arch: ArchitectureBlueprint) => void | Promise<void>;
   onSimulate?: () => Promise<void>;
   onGenerateCode?: () => Promise<void>;
@@ -83,7 +83,6 @@ interface DiagramEditorProps {
 
 const DiagramEditor = ({
   architecture,
-  componentLibrary,
   onSave,
   onSimulate,
   onGenerateCode,
@@ -242,7 +241,6 @@ const DiagramEditor = ({
   const reactFlowWrapperRef = useRef<HTMLDivElement>(null);
 
   // Mobile/Responsive States
-  const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const [isPropertiesOpen, setIsPropertiesOpen] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
 
@@ -405,13 +403,7 @@ const DiagramEditor = ({
   // Handle Window Resize for Responsive Layout
   useEffect(() => {
     const handleResize = () => {
-      if (window.innerWidth < 1024) {
-        setIsSidebarOpen(false);
-        setIsPropertiesOpen(false);
-      } else {
-        setIsSidebarOpen(true);
-        setIsPropertiesOpen(true);
-      }
+      setIsPropertiesOpen(window.innerWidth >= 1024);
     };
 
     handleResize();
@@ -447,39 +439,32 @@ const DiagramEditor = ({
     [setNodes, setEdges, saveToHistory]
   );
 
-  const onDragOver = useCallback((event: React.DragEvent) => {
-    event.preventDefault();
-    event.dataTransfer.dropEffect = "move";
-  }, []);
-
-  const onDrop = useCallback(
-    (event: React.DragEvent) => {
-      event.preventDefault();
-      if (!reactFlowInstance) return;
-
-      const type = event.dataTransfer.getData("application/reactflow/type");
-      const label = event.dataTransfer.getData("application/reactflow/label");
-
-      if (typeof type === "undefined" || !type) return;
-
-      const position = reactFlowInstance.screenToFlowPosition({
-        x: event.clientX,
-        y: event.clientY,
-      });
-
+  // Add a component typed by name; it lands in the middle of the view.
+  const addComponent = useCallback(
+    (c: NewComponent) => {
+      const wrapper = reactFlowWrapperRef.current;
+      const rect = wrapper?.getBoundingClientRect();
+      const center =
+        reactFlowInstance && rect
+          ? reactFlowInstance.screenToFlowPosition({
+              x: rect.left + rect.width / 2,
+              y: rect.top + rect.height / 2,
+            })
+          : { x: 0, y: 0 };
+      // Nudge so repeated adds do not stack exactly on top of each other.
+      const jitter = () => Math.round((Math.random() - 0.5) * 60);
       const newNode: Node = {
         id: uuidv4(),
         type: "custom",
-        position,
+        position: { x: center.x - 110 + jitter(), y: center.y - 40 + jitter() },
         data: {
-          name: `New ${label}`,
-          type: type,
-          technology: "Pending...",
-          description: "New component",
+          name: c.name,
+          type: c.type,
+          technology: c.technology,
+          description: "",
+          __isNew: true,
         },
       };
-
-      // Save state before adding node
       setNodes((nds) => {
         setEdges((eds) => {
           saveToHistory(nds, eds);
@@ -487,6 +472,8 @@ const DiagramEditor = ({
         });
         return nds.concat(newNode);
       });
+      setSelectedElement({ type: "node", data: newNode });
+      setIsPropertiesOpen(true);
     },
     [reactFlowInstance, setNodes, setEdges, saveToHistory]
   );
@@ -496,7 +483,6 @@ const DiagramEditor = ({
     setSelectedElement({ type: "node", data: node });
     if (window.innerWidth < 1024) {
       setIsPropertiesOpen(true);
-      setIsSidebarOpen(false);
     }
   }, []);
 
@@ -505,7 +491,6 @@ const DiagramEditor = ({
     setSelectedElement({ type: "edge", data: edge });
     if (window.innerWidth < 1024) {
       setIsPropertiesOpen(true);
-      setIsSidebarOpen(false);
     }
   }, []);
 
@@ -660,6 +645,7 @@ const DiagramEditor = ({
         description: node.data.description,
         // Keep scaling set by the optimizer or a previous iteration.
         ...(node.data.replicas ? { replicas: node.data.replicas } : {}),
+        ...(node.data.logo ? { logo: node.data.logo } : {}),
       }));
 
       const connections = edges.map((edge) => ({
@@ -734,6 +720,7 @@ const DiagramEditor = ({
         technology: node.data.technology || undefined,
         description: node.data.description || undefined,
         ...(node.data.replicas ? { replicas: node.data.replicas } : {}),
+        ...(node.data.logo ? { logo: node.data.logo } : {}),
       }));
 
       const connections = edges.map((edge) => ({
@@ -937,7 +924,6 @@ const DiagramEditor = ({
   }, [nodes, isDarkMode, toast]);
 
   return (
-    <ComponentLibraryContext.Provider value={componentLibrary}>
     <SimulationOverlayContext.Provider value={showLoad ? loadByNode : null}>
     <DiagramFxContext.Provider value={fx}>
       <div className="flex h-full w-full overflow-hidden bg-gray-50 dark:bg-gray-900 transition-colors duration-300">
@@ -947,6 +933,7 @@ const DiagramEditor = ({
             <h1 className="font-bold text-gray-800 dark:text-white text-lg hidden sm:block">
               Diagram Editor
             </h1>
+            <AddComponentPopover onAdd={addComponent} />
             {historyIndex > 0 && (
               <div className="flex items-center gap-2 px-3 py-1.5 bg-amber-100 dark:bg-amber-900/30 border border-amber-300 dark:border-amber-700 rounded-md text-amber-800 dark:text-amber-200 text-xs font-medium animate-pulse">
                 <span className="w-2 h-2 bg-amber-500 rounded-full"></span>
@@ -1042,39 +1029,11 @@ const DiagramEditor = ({
               )}
             </button> */}
 
-            <button
-              className="p-2 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-md text-gray-600 dark:text-gray-300 transition-colors"
-              onClick={() => setIsSidebarOpen(!isSidebarOpen)}
-              title="Toggle Sidebar"
-            >
-              {isSidebarOpen ? (
-                <X className="w-5 h-5" />
-              ) : (
-                <Menu className="w-5 h-5" />
-              )}
-            </button>
           </div>
         </div>
 
         {/* Main Content Area */}
         <div className="flex-1 flex pt-14 relative h-full overflow-hidden">
-          {/* Sidebar */}
-          <div
-            className={`
-              absolute lg:relative z-40 h-full bg-white dark:bg-gray-800 transition-all duration-300 ease-in-out shadow-lg lg:shadow-none
-              ${
-                isSidebarOpen
-                  ? "w-40 translate-x-0"
-                  : "w-0 -translate-x-full lg:w-0 lg:translate-x-0"
-              }
-              overflow-hidden border-r border-gray-200 dark:border-gray-700 flex-shrink-0
-            `}
-          >
-            <div className="w-40 h-full overflow-hidden">
-              <Sidebar componentLibrary={componentLibrary} />
-            </div>
-          </div>
-
           {/* Canvas */}
           <div
             ref={reactFlowWrapperRef}
@@ -1087,8 +1046,6 @@ const DiagramEditor = ({
               onEdgesChange={onEdgesChange}
               onConnect={onConnect}
               onInit={setReactFlowInstance}
-              onDrop={onDrop}
-              onDragOver={onDragOver}
               onNodeClick={onNodeClick}
               onEdgeClick={onEdgeClick}
               onPaneClick={onPaneClick}
@@ -1105,13 +1062,17 @@ const DiagramEditor = ({
               <Controls className="bg-white dark:bg-gray-800 shadow-md border border-gray-200 dark:border-gray-700 rounded-md fill-gray-600 dark:fill-gray-300" />
               <MiniMap
                 nodeStrokeColor={(n) => {
-                  if (n.data.type === "database") return "#3b82f6";
-                  if (n.data.type === "gateway") return "#a855f7";
+                  const k = kindOf(n.data.type, n.data.technology);
+                  if (k === "database" || k === "storage") return "#3b82f6";
+                  if (k === "gateway") return "#a855f7";
+                  if (k === "queue") return "#f97316";
+                  if (k === "external") return "#ec4899";
                   return "#22c55e";
                 }}
                 nodeColor={(n) => {
                   if (isDarkMode) return "#1f2937";
-                  if (n.data.type === "database") return "#eff6ff";
+                  const k = kindOf(n.data.type, n.data.technology);
+                  if (k === "database" || k === "storage") return "#eff6ff";
                   return "#fff";
                 }}
                 className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 shadow-md rounded-md"
@@ -1160,7 +1121,6 @@ const DiagramEditor = ({
                 onUpdateEdge={updateEdgeData}
                 onDeleteElement={onDeleteElement}
                 onClose={() => setIsPropertiesOpen(false)}
-                componentLibrary={componentLibrary}
               />
             </div>
           </div>
@@ -1292,7 +1252,6 @@ const DiagramEditor = ({
       </div>
     </DiagramFxContext.Provider>
     </SimulationOverlayContext.Provider>
-    </ComponentLibraryContext.Provider>
   );
 };
 

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { kindOf, normalizeRole, SUGGESTED_ROLES } from "../roles.ts";
 
 /**
  * Single source of truth for what the model must return when generating an
@@ -8,6 +9,7 @@ import { z } from "zod";
  * Kept free of Next.js / SDK imports so it can be unit-tested in isolation.
  */
 
+/** The core roles; components may use any other role too (see lib/roles). */
 export const SERVICE_TYPES = [
   "service",
   "database",
@@ -26,6 +28,12 @@ export const CONNECTION_TYPES = ["sync", "async", "pub-sub"] as const;
 /** Upper bound for a component's explicit instance count. */
 export const MAX_REPLICAS = 50;
 
+/** Uploaded logos are small data: URLs (a 96px PNG is ~5-15 KB). */
+export const MAX_LOGO_CHARS = 60_000;
+
+export const ROLE_PROMPT_HINT =
+  `a short kebab-case role, any that fits (e.g. ${SUGGESTED_ROLES.join(", ")})`;
+
 export const SCALING_MODELS = ["horizontal", "vertical", "hybrid"] as const;
 
 // Endpoint request/response blocks are free-form descriptive text for the
@@ -35,13 +43,19 @@ const looseField = z.union([z.string(), z.record(z.any())]).optional();
 const ServiceSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
-  type: z.enum(SERVICE_TYPES),
+  // Any role; normalized to kebab-case ("Vector DB" -> "vector-db").
+  type: z
+    .string()
+    .max(60)
+    .transform((r) => normalizeRole(r) || "service")
+    .catch("service"),
   technology: z.string().optional(),
   description: z.string().optional(),
   // Explicit instance count (e.g. set by the optimizer). Must survive
   // validation, or every chat iteration silently resets scaling. An
   // out-of-range value is dropped instead of failing the whole design.
   replicas: z.number().int().min(1).max(MAX_REPLICAS).optional().catch(undefined),
+  logo: z.string().max(MAX_LOGO_CHARS).optional().catch(undefined),
 });
 
 const ConnectionSchema = z.object({
@@ -168,7 +182,7 @@ export const ARCHITECTURE_JSON_SCHEMA = {
         properties: {
           id: str,
           name: str,
-          type: { type: "string", enum: [...SERVICE_TYPES] },
+          type: { type: "string", description: `Component role: ${ROLE_PROMPT_HINT}` },
           technology: str,
           description: str,
           replicas: {
@@ -346,12 +360,9 @@ export function validateArchitectureGraph(arch: ArchitectureOutput): GraphReport
     degree.set(c.source, (degree.get(c.source) || 0) + 1);
     degree.set(c.target, (degree.get(c.target) || 0) + 1);
 
-    const st = typeById.get(c.source);
-    const tt = typeById.get(c.target);
-    if (
-      (st === "frontend" || st === "mobile" || st === "desktop") &&
-      tt === "database"
-    ) {
+    const st = kindOf(typeById.get(c.source));
+    const tt = kindOf(typeById.get(c.target));
+    if ((st === "frontend" || st === "mobile" || st === "desktop") && tt === "database") {
       warnings.push(
         `Client "${c.source}" talks directly to database "${c.target}"; route it through a backend service.`
       );
@@ -456,23 +467,37 @@ export function sanitizeArchitecture(arch: ArchitectureOutput): ArchitectureOutp
   return { ...arch, services, connections };
 }
 
+type CarriedService = { id: string; replicas?: number; logo?: string };
+
 /**
- * When iterating on a design, keep replica counts the model left out.
- * Models routinely drop optional fields they were not asked about, which would
- * silently undo scaling chosen by the optimizer or the user. A value the model
- * did output (including a deliberate change) always wins.
+ * When iterating on a design, keep what the model left out: replica counts
+ * and logos. Models routinely drop optional fields they were not asked about
+ * (and never see logos, see withoutLogos), which would silently undo scaling
+ * chosen by the optimizer or the user. A value the model did output
+ * (including a deliberate replica change) always wins.
  */
-export function carryOverReplicas<T extends { services: Array<{ id: string; replicas?: number }> }>(
+export function carryOverReplicas<T extends { services: CarriedService[] }>(
   next: T,
-  previous?: { services?: Array<{ id: string; replicas?: number }> }
+  previous?: { services?: CarriedService[] }
 ): T {
-  const before = new Map((previous?.services || []).map((s) => [s.id, s.replicas]));
-  if (!(previous?.services || []).some((s) => s.replicas)) return next;
+  const prev = previous?.services || [];
+  if (!prev.some((s) => s.replicas || s.logo)) return next;
+  const before = new Map(prev.map((s) => [s.id, s]));
   return {
     ...next,
     services: next.services.map((s) => {
-      const r = before.get(s.id);
-      return s.replicas == null && r ? { ...s, replicas: r } : s;
+      const p = before.get(s.id);
+      if (!p) return s;
+      const out = { ...s };
+      if (out.replicas == null && p.replicas) out.replicas = p.replicas;
+      if (!out.logo && p.logo) out.logo = p.logo;
+      return out;
     }),
   };
+}
+
+/** The design as models see it: logos are presentation and would only cost tokens. */
+export function withoutLogos<T extends { services: CarriedService[] }>(arch: T): T {
+  if (!arch.services.some((s) => s.logo)) return arch;
+  return { ...arch, services: arch.services.map(({ logo: _logo, ...s }) => s) };
 }

@@ -42,7 +42,7 @@ import {
   Package,
 } from "lucide-react";
 import DiagramEditorWrapper from "@/components/diagram/DiagramEditor";
-import componentLibrary from "@/components/diagram/componentLibrary.json";
+import { kindOf } from "@/lib/roles";
 import { LoadSimulationChart } from "@/components/LoadSimulationChart";
 import { useRouter } from "next/navigation";
 import { useToast } from "@/components/ui/use-toast";
@@ -143,7 +143,8 @@ export default function Home() {
   const [activeTab, setActiveTab] = useState("design");
   // Code is generated per backend "service" component.
   const hasCodeServices =
-    CODEGEN_ENABLED && !!architecture?.services?.some((s) => s.type === "service");
+    CODEGEN_ENABLED &&
+    !!architecture?.services?.some((s) => kindOf(s.type, s.technology) === "service");
   const [isExportingSpec, setIsExportingSpec] = useState(false);
   useEffect(() => {
     if (!hasCodeServices && activeTab === "code") setActiveTab("design");
@@ -812,7 +813,7 @@ export default function Home() {
     setIsGeneratingCode(true);
     try {
       const services = architecture.services.filter(
-        (s) => s.type === "service"
+        (s) => kindOf(s.type, s.technology) === "service"
       );
       const templates: CodeTemplate[] = [];
       const failures: Array<{
@@ -1479,7 +1480,6 @@ export default function Home() {
                           >
                             <DiagramEditorWrapper
                               architecture={architecture}
-                              componentLibrary={componentLibrary}
                               onSave={handleWhiteboardSave}
                               onSimulate={handleSimulate}
                               onGenerateCode={handleGenerateCode}

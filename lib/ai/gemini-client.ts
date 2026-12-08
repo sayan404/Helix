@@ -16,6 +16,8 @@ import {
   PROMPT_ANALYSIS_JSON_SCHEMA,
   PromptAnalysisSchema,
   carryOverReplicas,
+  ROLE_PROMPT_HINT,
+  withoutLogos,
   checkArchitectureText,
   parseModelJson,
   sanitizeArchitecture,
@@ -575,7 +577,7 @@ IMPORTANT: You are iterating on an existing architecture. The user wants to modi
 Here is the current architecture:
 
 Current Architecture:
-${JSON.stringify(existingArchitecture, null, 2)}
+${JSON.stringify(withoutLogos(existingArchitecture), null, 2)}
 
 Your task is to:
 - Understand the existing architecture
@@ -595,8 +597,8 @@ The JSON output MUST match this schema exactly:
     {
       "id": "unique-id-lowercase-hyphenated",
       "name": "Component Name",
-      "type": "service|database|cache|queue|gateway|cdn|load-balancer|frontend|mobile|desktop",
-      "technology": "Technology Choice (e.g., React, Node.js, Redis, PostgreSQL, Kafka)",
+      "type": "${ROLE_PROMPT_HINT}",
+      "technology": "Any concrete technology, product or stack that fits best (e.g., React, Bun + Hono, Supabase, Temporal, ClickHouse, Stripe)",
       "description": "Plain-language explanation of the component role"
     }
   ],
@@ -1162,7 +1164,7 @@ export async function evaluateArchitecture(
 Analyze the following architecture JSON and respond to the user's question with specific, prioritized guidance.
 
 Architecture:
-${JSON.stringify(architecture, null, 2)}
+${JSON.stringify(withoutLogos(architecture), null, 2)}
 
 User question:
 ${request}

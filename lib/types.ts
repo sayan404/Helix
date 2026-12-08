@@ -1,21 +1,20 @@
 export interface SystemNode {
   id: string;
   name: string;
-  type:
-    | "service"
-    | "database"
-    | "cache"
-    | "queue"
-    | "gateway"
-    | "cdn"
-    | "load-balancer"
-    | "frontend"
-    | "mobile"
-    | "desktop";
+  /**
+   * Free-form role, e.g. "service", "vector-db", "workflow-engine",
+   * "payment-provider". How it behaves comes from kindOf() in lib/roles.
+   */
+  type: string;
   technology?: string;
   description?: string;
   /** Instances/nodes to run; unset = default for the design's scaling model. */
   replicas?: number;
+  /**
+   * Logo: "si:<slug>" for a brand icon, or a small uploaded data: image.
+   * Unset = picked automatically from the technology. Never sent to models.
+   */
+  logo?: string;
 }
 
 export interface SystemEdge {

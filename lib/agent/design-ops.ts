@@ -3,9 +3,10 @@ import type { ArchitectureBlueprint, SystemNode } from "../types";
 import {
   CONNECTION_TYPES,
   MAX_REPLICAS,
-  SERVICE_TYPES,
+  ROLE_PROMPT_HINT,
   validateArchitectureGraph,
 } from "../ai/architecture-schema.ts";
+import { kindOf, normalizeRole, type Kind } from "../roles.ts";
 
 /**
  * Typed, validated edits an agent may apply to a design. Pure: no I/O.
@@ -26,7 +27,7 @@ export const DesignOpSchema = z.discriminatedUnion("op", [
     op: z.literal("add_component"),
     id,
     name: z.string().min(1).max(80),
-    type: z.enum(SERVICE_TYPES),
+    type: z.string().min(1).max(60).transform((r) => normalizeRole(r) || "service"),
     technology: z.string().min(1).max(60),
     description: z.string().max(500).optional(),
     replicas: z.number().int().min(1).max(MAX_REPLICAS).optional(),
@@ -71,7 +72,7 @@ export const DESIGN_OP_JSON_SCHEMA = {
     id: { type: "string", description: "Component id (set_replicas, add/remove_component, change_technology)" },
     replicas: { type: "integer", minimum: 1, maximum: MAX_REPLICAS },
     name: { type: "string", description: "add_component: display name" },
-    type: { type: "string", enum: [...SERVICE_TYPES], description: "add_component: component type" },
+    type: { type: "string", description: `add_component: ${ROLE_PROMPT_HINT}` },
     technology: { type: "string", description: "add_component / change_technology" },
     description: { type: "string", description: "add_component: what it does" },
     source: { type: "string", description: "add/remove_connection: caller id" },
@@ -145,8 +146,8 @@ export function applyDesignOps(
         const s = services.find((x) => x.id === op.id);
         if (!s) return void errors.push(`change ${i + 1}: unknown component "${op.id}"`);
         if (op.op === "set_replicas") {
-          if (["frontend", "mobile", "desktop"].includes(s.type)) {
-            return void errors.push(`change ${i + 1}: "${op.id}" is a client and has no replicas`);
+          if (["frontend", "mobile", "desktop", "external"].includes(kindOf(s.type, s.technology))) {
+            return void errors.push(`change ${i + 1}: "${op.id}" is a client or third-party API and has no replicas`);
           }
           s.replicas = op.replicas;
         } else {
@@ -168,7 +169,7 @@ export function applyDesignOps(
       case "remove_component": {
         if (!has(op.id)) return void errors.push(`change ${i + 1}: unknown component "${op.id}"`);
         const target = services.find((s) => s.id === op.id)!;
-        if (["frontend", "mobile", "desktop", "database"].includes(target.type)) {
+        if (["frontend", "mobile", "desktop", "database", "storage"].includes(kindOf(target.type, target.technology))) {
           // Removing clients or stores drops product functionality.
           return void errors.push(
             `change ${i + 1}: refusing to remove ${target.type} "${op.id}"; scale or front it instead`
@@ -214,7 +215,7 @@ export function applyDesignOps(
   return { ok: true, architecture: withDocs(arch, next), errors: [], applied };
 }
 
-const ROLE: Partial<Record<SystemNode["type"], string>> = {
+const ROLE: Partial<Record<Kind, string>> = {
   service: "Handles part of the application's request processing.",
   database: "Stores data for the components that connect to it.",
   cache: "Keeps hot data in memory so repeated reads skip the slower store behind it.",
@@ -230,7 +231,7 @@ function describeAdded(s: SystemNode, arch: ArchitectureBlueprint): string {
   const from = arch.connections.filter((c) => c.target === s.id).map((c) => name(c.source));
   const to = arch.connections.filter((c) => c.source === s.id).map((c) => name(c.target));
   return [
-    s.description || `${s.name} (${s.technology || s.type}). ${ROLE[s.type] || ""}`.trim(),
+    s.description || `${s.name} (${s.technology || s.type}). ${ROLE[kindOf(s.type, s.technology)] || ""}`.trim(),
     from.length ? `Receives traffic from ${from.join(", ")}.` : "",
     to.length ? `Calls ${to.join(", ")}.` : "",
     "Added by the performance optimizer.",

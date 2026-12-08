@@ -9,6 +9,7 @@
  */
 import type { ArchitectureBlueprint, ScalabilityMetrics, SystemNode } from "../types";
 import { buildServiceContext, type ServiceContext } from "../ai/service-context.ts";
+import { kindOf, roleLabel, type Kind } from "../roles.ts";
 
 export interface SpecPack {
   /** Folder/zip name, e.g. "url-shortener-spec". */
@@ -17,15 +18,11 @@ export interface SpecPack {
   files: Record<string, string>;
 }
 
-const APP_TYPES = new Set<string>(["frontend", "mobile", "desktop"]);
-const INFRA_TYPES = new Set<string>([
-  "database",
-  "cache",
-  "queue",
-  "gateway",
-  "cdn",
-  "load-balancer",
-]);
+// Roles are free-form; what goes where in the pack follows behaviour.
+const APP_KINDS = new Set<Kind>(["frontend", "mobile", "desktop"]);
+const INFRA_KINDS = new Set<Kind>(["database", "cache", "queue", "gateway", "cdn", "load-balancer", "storage", "ops"]);
+const kindOfNode = (s: { type: string; technology?: string }) => kindOf(s.type, s.technology);
+const isApp = (s: { type: string; technology?: string }) => APP_KINDS.has(kindOfNode(s));
 
 export function slugify(s: string, fallback = "component"): string {
   const slug = s
@@ -222,10 +219,12 @@ function mermaid(arch: ArchitectureBlueprint): string {
   const label = (s: string) => s.replace(/"/g, "'");
   const shape = (s: SystemNode) => {
     const l = `"${label(s.name)}<br/><small>${label(s.technology || s.type)}</small>"`;
-    if (s.type === "database") return `${id(s.id)}[(${l})]`;
-    if (s.type === "queue") return `${id(s.id)}[[${l}]]`;
-    if (s.type === "cache") return `${id(s.id)}{{${l}}}`;
-    if (APP_TYPES.has(s.type)) return `${id(s.id)}([${l}])`;
+    const k = kindOfNode(s);
+    if (k === "database" || k === "storage") return `${id(s.id)}[(${l})]`;
+    if (k === "queue") return `${id(s.id)}[[${l}]]`;
+    if (k === "cache") return `${id(s.id)}{{${l}}}`;
+    if (k === "external") return `${id(s.id)}>${l}]`;
+    if (APP_KINDS.has(k)) return `${id(s.id)}([${l}])`;
     return `${id(s.id)}[${l}]`;
   };
   const ids = new Set(arch.services.map((s) => s.id));
@@ -283,11 +282,11 @@ function architectureDoc(arch: ArchitectureBlueprint, sim?: ScalabilityMetrics |
     "",
     "## Components",
     "",
-    "| Component | Type | Technology | Instances | Role |",
+    "| Component | Role | Technology | Instances | Role |",
     "|---|---|---|---|---|",
     ...arch.services.map(
       (s) =>
-        `| ${mdCell(s.name)} | ${s.type} | ${mdCell(s.technology)} | ${s.replicas ?? "default"} | ${mdCell(firstSentence(s.description || "", 160))} |`
+        `| ${mdCell(s.name)} | ${roleLabel(s.type)} | ${mdCell(s.technology)} | ${s.replicas ?? "default"} | ${mdCell(firstSentence(s.description || "", 160))} |`
     ),
     "",
     "## Connections",
@@ -336,10 +335,10 @@ function serviceSpec(ctx: ServiceContext, folder: string, replicas?: number): st
   const lines = [
     `# ${s.name}`,
     "",
-    `- Type: ${s.type}`,
+    `- Role: ${roleLabel(s.type)}`,
     `- Technology: ${s.technology || "(choose an appropriate stack)"}`,
     `- Instances: ${replicas ?? "default for the scaling model"}`,
-    ...(APP_TYPES.has(s.type) ? [] : [`- API contract: [openapi.json](./openapi.json)`]),
+    ...(isApp(s) ? [] : [`- API contract: [openapi.json](./openapi.json)`]),
     "",
     "## Responsibility",
     "",
@@ -390,7 +389,7 @@ function serviceSpec(ctx: ServiceContext, folder: string, replicas?: number): st
   lines.push(
     "## Definition of done",
     "",
-    ...(APP_TYPES.has(s.type)
+    ...(isApp(s)
       ? [
           "- Implements the screens and flows this component takes part in (see ../../docs/workflows.md).",
           "- Talks to backends only through their documented APIs.",
@@ -446,15 +445,16 @@ export function buildSpecPack(
   const used = new Set<string>();
   const folderFor = new Map<string, string>();
   for (const s of arch.services) {
-    const base = APP_TYPES.has(s.type) ? "apps" : "services";
+    const base = isApp(s) ? "apps" : "services";
     let slug = slugify(s.name);
     for (let i = 2; used.has(`${base}/${slug}`); i++) slug = `${slugify(s.name)}-${i}`;
     used.add(`${base}/${slug}`);
     folderFor.set(s.id, `${base}/${slug}`);
   }
 
-  const buildable = arch.services.filter((s) => s.type === "service" || APP_TYPES.has(s.type));
-  const infra = arch.services.filter((s) => INFRA_TYPES.has(s.type));
+  const buildable = arch.services.filter((s) => kindOfNode(s) === "service" || isApp(s));
+  const infra = arch.services.filter((s) => INFRA_KINDS.has(kindOfNode(s)));
+  const external = arch.services.filter((s) => kindOfNode(s) === "external");
   const envVars = new Map<string, string>();
 
   for (const s of buildable) {
@@ -463,7 +463,7 @@ export function buildSpecPack(
     const folder = folderFor.get(s.id)!;
     for (const d of ctx.dependencies) envVars.set(d.envVar, `${d.name} (${d.technology || d.type})`);
     files[`${folder}/SPEC.md`] = serviceSpec(ctx, folder, s.replicas);
-    if (!APP_TYPES.has(s.type)) {
+    if (!isApp(s)) {
       files[`${folder}/openapi.json`] = JSON.stringify(buildOpenApi(ctx), null, 2) + "\n";
     }
   }
@@ -499,7 +499,7 @@ export function buildSpecPack(
     "- `docs/architecture.md`: components, connections, diagram, scaling and capacity targets.",
     "- `docs/workflows.md`: end-to-end flows the system must support.",
     "- `services/*/SPEC.md` + `services/*/openapi.json`: one per backend service.",
-    ...(buildable.some((s) => APP_TYPES.has(s.type)) ? ["- `apps/*/SPEC.md`: one per client application."] : []),
+    ...(buildable.some(isApp) ? ["- `apps/*/SPEC.md`: one per client application."] : []),
     "- `infra/.env.example`: every dependency address a service reads.",
     "",
     "## Rules",
@@ -520,11 +520,24 @@ export function buildSpecPack(
           "Provision these for local development with one `docker-compose.yml` at the repo root:",
           "",
           ...infra.map(
-            (s) => `- **${s.name}**: ${s.technology || s.type} (${s.type})${s.replicas ? `, ${s.replicas} instances in production` : ""}`
+            (s) => `- **${s.name}**: ${s.technology || roleLabel(s.type)} (${roleLabel(s.type)})${s.replicas ? `, ${s.replicas} instances in production` : ""}`
           ),
+          "",
+          "Ops tooling (observability, CI/CD, DNS...) can be stubbed locally or wired up last.",
         ]
       : ["No infrastructure components in this design."]),
     "",
+    ...(external.length
+      ? [
+          "## Third-party services",
+          "",
+          "Integrate through their official SDK or API; do not build them. Keys come from env vars,",
+          "and tests use a sandbox account or a mock.",
+          "",
+          ...external.map((s) => `- **${s.name}**: ${s.technology || roleLabel(s.type)}`),
+          "",
+        ]
+      : []),
     "## Suggested build order",
     "",
     "Dependencies first, so each service can be run and tested against real neighbours:",
@@ -590,7 +603,7 @@ export function buildSpecPack(
     "| `docs/workflows.md` | End-to-end flows |",
     ...buildable.map(
       (s) =>
-        `| \`${folderFor.get(s.id)}/\` | ${mdCell(s.name)}: SPEC.md${APP_TYPES.has(s.type) ? "" : " + openapi.json"} |`
+        `| \`${folderFor.get(s.id)}/\` | ${mdCell(s.name)}: SPEC.md${isApp(s) ? "" : " + openapi.json"} |`
     ),
     "| `infra/.env.example` | Dependency addresses each service reads |",
     "| `architecture.json` | The raw Helix design |",

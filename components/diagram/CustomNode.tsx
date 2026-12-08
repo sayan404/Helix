@@ -2,12 +2,11 @@ import React, { memo, useMemo, useContext, createContext } from 'react';
 import { Handle, Position, NodeProps } from 'reactflow';
 import { Copy as Layers, Cpu } from 'lucide-react';
 import { twMerge } from 'tailwind-merge';
-import { getComponentDef, getComponentIcon, getThemeStyles } from './utils/componentHelpers';
+import { getComponentIcon, getThemeStyles, roleVisual } from './utils/componentHelpers';
+import { roleLabel } from '@/lib/roles';
+import { LogoTile, useNodeLogoSrc } from './logos';
 import { DiagramFxContext } from './FlowEdge';
 
-export const ComponentLibraryContext = createContext<any[]>([]);
-
-export const useComponentLibrary = () => useContext(ComponentLibraryContext);
 
 export interface NodeLoad {
   utilization: number;
@@ -50,7 +49,6 @@ interface CustomNodeProps extends NodeProps {
 }
 
 const CustomNode = ({ id, data, selected }: CustomNodeProps) => {
-  const componentLibrary = useComponentLibrary();
   const load = useContext(SimulationOverlayContext)?.get(id);
   const { focusIds } = useContext(DiagramFxContext);
   const dimmed = !!focusIds && !focusIds.has(id);
@@ -58,11 +56,13 @@ const CustomNode = ({ id, data, selected }: CustomNodeProps) => {
   const replicas = Number(data.replicas);
   // Dynamic lookup of component definition and styles
   const { def, styles, Icon } = useMemo(() => {
-    const def = getComponentDef(data.type, componentLibrary) || { icon: 'Server', colorTheme: 'green', label: 'Unknown' };
+    // Roles are free-form: the look follows what the component does.
+    const def = roleVisual(data.type, data.technology);
     const styles = getThemeStyles(def.colorTheme);
     const Icon = getComponentIcon(def.icon);
     return { def, styles, Icon };
-  }, [data.type, componentLibrary]);
+  }, [data.type, data.technology]);
+  const logoSrc = useNodeLogoSrc(data.logo, data.technology);
 
   return (
     <div
@@ -119,11 +119,19 @@ const CustomNode = ({ id, data, selected }: CustomNodeProps) => {
 
       <div className="flex items-start justify-between mb-2">
         <div className="flex items-center gap-2">
-          <div className="p-1.5 rounded-md bg-white/60 dark:bg-black/40 backdrop-blur-sm ring-1 ring-black/5 dark:ring-white/10">
-            <Icon className={twMerge("w-4 h-4", styles.text, styles.darkText)} />
-          </div>
-          <span className="text-xs font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400">
-            {data.type}
+          <LogoTile
+            src={logoSrc}
+            fallback={
+              <div className="p-1.5 rounded-md bg-white/60 dark:bg-black/40 backdrop-blur-sm ring-1 ring-black/5 dark:ring-white/10">
+                <Icon className={twMerge("w-4 h-4", styles.text, styles.darkText)} />
+              </div>
+            }
+          />
+          <span
+            className="max-w-[150px] truncate text-xs font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400"
+            title={roleLabel(data.type)}
+          >
+            {roleLabel(data.type)}
           </span>
         </div>
       </div>

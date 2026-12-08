@@ -1,12 +1,16 @@
 import { ArchitectureBlueprint, CostEstimation } from '../types';
+import { kindOf } from '../roles';
 
 // Load simulation lives in lib/sim/load-simulator.ts (graph-based model).
 
 export function estimateCost(architecture: ArchitectureBlueprint): CostEstimation {
-  const serviceCount = architecture.services.filter(s => s.type === 'service').length;
-  const dbCount = architecture.services.filter(s => s.type === 'database').length;
-  const cacheCount = architecture.services.filter(s => s.type === 'cache').length;
-  const queueCount = architecture.services.filter(s => s.type === 'queue').length;
+  // Roles are free-form; count by how each component behaves.
+  const count = (...kinds: string[]) =>
+    architecture.services.filter(s => kinds.includes(kindOf(s.type, s.technology))).length;
+  const serviceCount = count('service', 'gateway');
+  const dbCount = count('database', 'storage');
+  const cacheCount = count('cache');
+  const queueCount = count('queue');
   
   // Base compute cost per service (assuming small instances)
   const computeCost = serviceCount * 50; // $50/month per service

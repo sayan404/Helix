@@ -13,7 +13,7 @@ Helix is an AI-powered platform that bridges the gap between system design ideas
 Helix doesn't just generate diagrams—it creates **complete, production-ready system designs** with:
 
 - **🤖 AI-Powered Architecture Generation**: Convert plain English prompts into sophisticated, scalable system architectures with proper component identification, technology recommendations, and communication patterns
-- **🎨 Interactive Visual Whiteboard**: Drag-and-drop diagram editor with real-time visualization, zoom, pan, and manual editing capabilities
+- **🎨 Interactive Visual Whiteboard**: Diagram editor where people and the AI can use any role and any stack: add a component by name ("Supabase", "Temporal", "Stripe"), and its logo is picked automatically from ~3,500 brand logos, chosen in a picker, or uploaded. The simulator, cost model and spec pack work from how each component behaves (`lib/roles.ts`)
 - **💰 Intelligent Cost Estimation**: Get detailed monthly infrastructure cost breakdowns (compute, storage, network) before you build
 - **⚡ Performance Simulation Engine**: Simulate load testing scenarios with RPS calculations, latency metrics (P95, P99), and scalability predictions
 - **📐 Spec Pack for Coding Agents**: Download the design as a spec pack (AGENTS.md, architecture and workflow docs, an OpenAPI spec per service, env vars) and hand it to Claude Code, Cursor or Copilot to build the real system
