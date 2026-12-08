@@ -152,3 +152,14 @@ test("a saturated async consumer grows a backlog but does not fail requests", ()
   assert.equal(r.nodes!.find((n) => n.id === "worker")!.on_request_path, false);
   assert.equal(r.nodes!.find((n) => n.id === "api")!.on_request_path, true);
 });
+
+test("explicit replicas override the scaling-model default", () => {
+  const scaled = {
+    ...shop,
+    services: shop.services.map((s) => (s.id === "api" ? { ...s, replicas: 10 } : s)),
+  };
+  const r = simulateArchitecture(scaled);
+  assert.equal(r.nodes!.find((n) => n.id === "api")!.instances, 10);
+  assert.equal(r.bottleneck?.id, "db", "the bottleneck moves once the API scales");
+  assert.equal(r.max_rps, 4000);
+});

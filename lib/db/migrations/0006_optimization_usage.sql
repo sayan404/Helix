@@ -1,0 +1,1 @@
+ALTER TYPE "public"."token_usage_operation" ADD VALUE 'architecture_optimization';

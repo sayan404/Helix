@@ -125,7 +125,12 @@ function buildModel(arch: ArchitectureBlueprint): Model {
   const byId = new Map(services.map((s) => [s.id, s]));
   const ids = services.map((s) => s.id);
   const profiles = new Map(
-    services.map((s) => [s.id, profileFor(s.type, s.technology, arch.scaling_model)])
+    services.map((s) => {
+      const p = profileFor(s.type, s.technology, arch.scaling_model);
+      // An explicit replica count (e.g. set by the optimizer) overrides defaults.
+      const r = Number(s.replicas);
+      return [s.id, Number.isInteger(r) && r >= 1 ? { ...p, instances: r } : p];
+    })
   );
 
   // Raw adjacency, deduplicated, dangling and self edges dropped.
@@ -322,7 +327,7 @@ export function simulateArchitecture(
   const assumptions = [
     `Traffic enters at: ${Array.from(m.entries.keys()).map((id) => m.byId.get(id)!.name).join(", ") || "n/a"} (split evenly).`,
     `Each connection is one call per request; services that use both a cache and a database hit the database only on cache misses (${Math.round(CACHE_HIT_RATIO * 100)}% hit ratio).`,
-    `Replicas per service: ${replicasFor(arch.scaling_model)} (${arch.scaling_model} scaling).`,
+    `Replicas per service: ${replicasFor(arch.scaling_model)} (${arch.scaling_model} scaling) unless a component sets its own; extra database instances are treated as read replicas.`,
     `Network: ${INTERNET_HOP_MS}ms client→edge, ${INTERNAL_HOP_MS}ms between internal components. Async/pub-sub work is off the request path.`,
     "Each component is modelled as M/M/1 queues using typical per-instance throughput for its technology. Treat results as relative estimates, not a load test.",
   ];

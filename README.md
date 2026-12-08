@@ -87,6 +87,12 @@ technology-based capacity and service time. It reports the **max sustainable RPS
 and avg/p95/p99 latency at a target RPS. Async consumers are modelled off the request path.
 Results are relative estimates for comparing designs, not a substitute for a load test.
 
+**Performance agent.** Ask Helix to *optimize for N RPS* and an agent iterates on the design
+with real tools: it runs the simulator, applies validated design edits (scale replicas, add a
+cache, move work behind a queue) and re-simulates until the goal is met or its step/token
+budget runs out. The simulator, not the model, decides whether the goal was met, and nothing
+is saved until you click *Apply* (`lib/agent/`, `POST /api/optimize`).
+
 **Simulates:**
 
 - Various request-per-second (RPS) scenarios

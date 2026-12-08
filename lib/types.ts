@@ -14,6 +14,8 @@ export interface SystemNode {
     | "desktop";
   technology?: string;
   description?: string;
+  /** Instances/nodes to run; unset = default for the design's scaling model. */
+  replicas?: number;
 }
 
 export interface SystemEdge {

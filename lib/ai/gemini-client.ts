@@ -1,4 +1,13 @@
-import { GoogleGenAI, type ContentListUnion } from "@google/genai";
+import {
+  FunctionCallingConfigMode,
+  GoogleGenAI,
+  type Content,
+  type ContentListUnion,
+  type FunctionCall,
+  type FunctionDeclaration,
+  type GenerateContentConfig,
+  type GenerateContentResponse,
+} from "@google/genai";
 import { ArchitectureBlueprint } from "@/lib/types";
 import {
   ARCHITECTURE_JSON_SCHEMA,
@@ -117,6 +126,7 @@ function addUsage(into: TokenUsage, add: TokenUsage): TokenUsage {
 interface ModelCallResult {
   text: string;
   usage: TokenUsage;
+  response: GenerateContentResponse;
 }
 
 /**
@@ -128,6 +138,7 @@ async function callModel(opts: {
   model: string;
   contents: ContentListUnion;
   jsonSchema?: unknown;
+  config?: GenerateContentConfig;
 }): Promise<ModelCallResult> {
   const maxAttempts = 3;
 
@@ -138,13 +149,18 @@ async function callModel(opts: {
         contents: opts.contents,
         config: opts.jsonSchema
           ? {
+              ...opts.config,
               responseMimeType: "application/json",
               responseJsonSchema: opts.jsonSchema,
             }
-          : undefined,
+          : opts.config,
       });
 
-      const text = response.text ?? "";
+      // Read text parts directly: the .text getter warns on tool-call parts.
+      const text =
+        response.candidates?.[0]?.content?.parts
+          ?.map((p) => p.text || "")
+          .join("") ?? "";
       const meta = response.usageMetadata;
       let usage: TokenUsage;
       if (meta) {
@@ -169,7 +185,7 @@ async function callModel(opts: {
           totalTokens: inputTokens + outputTokens,
         };
       }
-      return { text, usage };
+      return { text, usage, response };
     } catch (e) {
       if (!isModelOverloaded(e) || attempt >= maxAttempts) throw e;
       // Exponential backoff with small jitter: ~800ms, 1600ms.
@@ -669,6 +685,53 @@ export async function generateJson(opts: {
     jsonSchema: opts.jsonSchema,
   });
   return { value: parseModelJson(res.text), tokenUsage: res.usage };
+}
+
+export interface ToolTurn {
+  /** The model's turn, to append to history verbatim (keeps thought signatures). */
+  content: Content;
+  calls: FunctionCall[];
+  text: string;
+  usage: TokenUsage;
+}
+
+/**
+ * One turn of a tool-using conversation. With `forceToolCall` the model must
+ * call one of the declared functions (FunctionCallingConfigMode.ANY).
+ */
+export async function generateWithTools(opts: {
+  contents: Content[];
+  functionDeclarations: FunctionDeclaration[];
+  systemInstruction?: string;
+  model?: string;
+  forceToolCall?: boolean;
+}): Promise<ToolTurn> {
+  try {
+    const res = await callModel({
+      model: opts.model || MODELS.smart,
+      contents: opts.contents,
+      config: {
+        systemInstruction: opts.systemInstruction,
+        tools: [{ functionDeclarations: opts.functionDeclarations }],
+        toolConfig: opts.forceToolCall
+          ? { functionCallingConfig: { mode: FunctionCallingConfigMode.ANY } }
+          : undefined,
+      },
+    });
+    const content = res.response.candidates?.[0]?.content || {
+      role: "model",
+      parts: [{ text: res.text }],
+    };
+    return {
+      content: { ...content, role: "model" },
+      calls: res.response.functionCalls || [],
+      text: res.text,
+      usage: res.usage,
+    };
+  } catch (error) {
+    console.error("Error in tool-calling turn:", error);
+    throw toServiceError(error, "AI tool call failed");
+  }
 }
 
 export interface CodeGenerationResult {

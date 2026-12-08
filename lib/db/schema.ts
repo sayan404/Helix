@@ -53,6 +53,7 @@ export const tokenUsageOperationEnum = pgEnum("token_usage_operation", [
   "architecture_generation",
   "code_generation",
   "architecture_evaluation",
+  "architecture_optimization",
 ]);
 
 // Architectures table
