@@ -47,6 +47,10 @@ import { LoadSimulationChart } from "@/components/LoadSimulationChart";
 import { useRouter } from "next/navigation";
 import { useToast } from "@/components/ui/use-toast";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
+import {
+  CodeGenProgress,
+  type CodeGenProgressState,
+} from "@/components/workspace/CodeGenProgress";
 import { Input } from "@/components/ui/input";
 import {
   ArchitectPanel,
@@ -123,6 +127,7 @@ export default function Home() {
   const [isSimulating, setIsSimulating] = useState(false);
   const [simTargetRps, setSimTargetRps] = useState("");
   const [isGeneratingCode, setIsGeneratingCode] = useState(false);
+  const [codeProgress, setCodeProgress] = useState<CodeGenProgressState | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatInput, setChatInput] = useState("");
   const [chatMode, setChatMode] = useState<ChatMode>("generate");
@@ -813,6 +818,15 @@ export default function Home() {
 
       // Stream progress/results service-by-service (single request).
       setCodeTemplates([]);
+      setCodeProgress({
+        startedAt: Date.now(),
+        services: Object.fromEntries(services.map((s) => [s.name, "pending" as const])),
+      });
+      setActiveTab("code");
+      const markService = (name: string, state: "generating" | "done" | "error") =>
+        setCodeProgress((p) =>
+          p ? { ...p, services: { ...p.services, [name]: state } } : p
+        );
       const response = await fetch("/api/generate-code?stream=1", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -879,7 +893,12 @@ export default function Home() {
       };
 
       const handleEvent = (event: string, data: any) => {
+        if (event === "service_start" && data?.serviceName) {
+          markService(data.serviceName, "generating");
+          return;
+        }
         if (event === "service_complete" && data?.service_name) {
+          markService(data.service_name, "done");
           const tpl: CodeTemplate = {
             service_name: data.service_name,
             files: data.files || {},
@@ -890,6 +909,7 @@ export default function Home() {
         }
 
         if (event === "service_error" && data?.serviceName) {
+          markService(data.serviceName, "error");
           failures.push({
             serviceName: data.serviceName,
             status: data.status,
@@ -973,6 +993,7 @@ export default function Home() {
       });
     } finally {
       setIsGeneratingCode(false);
+      setCodeProgress(null);
       fetchTokenQuota();
     }
   };
@@ -1614,10 +1635,18 @@ export default function Home() {
                         </div>
                       </CardHeader>
                       <CardContent className="h-[calc(100vh-14rem)] overflow-y-auto custom-scrollbar">
+                        {isGeneratingCode && codeProgress && (
+                          <div className="mb-6">
+                            <CodeGenProgress progress={codeProgress} />
+                          </div>
+                        )}
                         {codeTemplates.length > 0 ? (
                           <div className="space-y-8">
                             {codeTemplates.map((template, idx) => (
-                              <div key={idx} className="space-y-4">
+                              <div
+                                key={template.service_name}
+                                className="space-y-4 animate-in fade-in slide-in-from-bottom-2 duration-500"
+                              >
                                 <button
                                   type="button"
                                   onClick={() =>
@@ -1714,7 +1743,7 @@ export default function Home() {
                               </div>
                             ))}
                           </div>
-                        ) : (
+                        ) : isGeneratingCode ? null : (
                           <div className="flex flex-col items-center justify-center h-full text-slate-500">
                             <Code className="w-12 h-12 mb-4 opacity-50" />
                             <p>No code generated yet.</p>

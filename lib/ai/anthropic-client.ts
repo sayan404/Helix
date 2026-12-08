@@ -141,7 +141,15 @@ export async function claudeCall(opts: {
     throw new Error(`Claude declined the request${category ? ` (${category})` : ""}`);
   }
   if (message.stop_reason === "max_tokens") {
-    throw new Error(`Claude output was cut off at max_tokens (${params.max_tokens})`);
+    // Callers may retry with a smaller request; the tokens were still spent.
+    throw Object.assign(
+      new Error(
+        `Claude output was cut off at max_tokens (${params.max_tokens}; ` +
+          `blocks: ${message.content.map((b) => b.type).join(",") || "none"}; ` +
+          `text ${textOf(message).length} chars)`
+      ),
+      { truncated: true, usage: usageOf(message) }
+    );
   }
   return { message, text: textOf(message), usage: usageOf(message) };
 }

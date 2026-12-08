@@ -14,6 +14,9 @@ import {
 
 export const dynamic = 'force-dynamic';
 
+/** Services generated in parallel within one streamed request. */
+const CODEGEN_CONCURRENCY = 3;
+
 export async function POST(request: NextRequest) {
   return monitorApiRoute(
     { route: "/api/generate-code", method: "POST", request },
@@ -199,12 +202,19 @@ export async function POST(request: NextRequest) {
           const encoder = new TextEncoder();
           const stream = new ReadableStream<Uint8Array>({
             async start(controller) {
+              let closed = false;
               const send = (event: string, data: any) => {
-                controller.enqueue(
-                  encoder.encode(
-                    `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`
-                  )
-                );
+                if (closed) return;
+                try {
+                  controller.enqueue(
+                    encoder.encode(
+                      `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`
+                    )
+                  );
+                } catch {
+                  // Client went away; keep generating so results are saved.
+                  closed = true;
+                }
               };
 
               const list =
@@ -219,9 +229,14 @@ export async function POST(request: NextRequest) {
                       },
                     ];
 
-              send("start", { total: list.length });
+              send("start", {
+                total: list.length,
+                services: list.map((s) => s.serviceName),
+              });
 
-              for (let i = 0; i < list.length; i++) {
+              // A few services at a time: one-by-one made large designs take
+              // many minutes before most of the code appeared.
+              const runOne = async (i: number) => {
                 const svc = list[i];
                 send("service_start", {
                   index: i + 1,
@@ -267,14 +282,26 @@ export async function POST(request: NextRequest) {
                       total: list.length,
                       serviceName: svc.serviceName,
                       status: 500,
-                      error: "Failed to generate code",
+                      error:
+                        typeof anyErr?.message === "string" && /too long/i.test(anyErr.message)
+                          ? anyErr.message
+                          : "Failed to generate code",
                     });
                   }
                 }
-              }
+              };
+              let next = 0;
+              await Promise.all(
+                Array.from(
+                  { length: Math.min(CODEGEN_CONCURRENCY, list.length) },
+                  async () => {
+                    while (next < list.length) await runOne(next++);
+                  }
+                )
+              );
 
               send("done", { ok: true });
-              controller.close();
+              if (!closed) controller.close();
             },
           });
 

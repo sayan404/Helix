@@ -87,6 +87,13 @@ const MAX_REPAIR_ATTEMPTS = Math.max(
   Number(process.env.AI_MAX_REPAIR_ATTEMPTS ?? 1) || 0
 );
 
+/**
+ * Output cap for one service's code. Includes the model's thinking (Claude
+ * Haiku 5.5 always thinks, often ~8K tokens here), so it is roughly 2x the
+ * code itself; a runaway answer still fails in about a minute.
+ */
+const CODE_MAX_OUTPUT_TOKENS = 28000;
+
 class AIServiceUnavailableError extends Error {
   status = 503 as const;
   retryAfterSec?: number;
@@ -204,6 +211,7 @@ async function callModel(opts: {
       system: typeof system === "string" ? system : undefined,
       jsonSchema: opts.jsonSchema,
       effort: claudeEffortFor(opts.model),
+      maxTokens: opts.config?.maxOutputTokens,
     });
     return { text: res.text, usage: res.usage };
   }
@@ -1029,12 +1037,25 @@ ${designContext!.trim()}
     env var (fail fast at startup if a required env var is missing) and use it from the relevant routes.
 11) Add a ".env.example" listing PORT and every env var the service reads, with placeholder values.
 12) You MAY add files beyond those listed below (e.g. one route module per resource, a config module,
-    dependency clients), up to 15 files total, in the conventional layout for the stack.
+    dependency clients), up to 12 files total, in the conventional layout for the stack.
 `
     : "";
 
-  const prompt = `You are a senior backend engineer.
-Generate production-ready *boilerplate* code for ONE microservice.
+  // Starter code, not a finished product: an unbounded request makes models
+  // write until they hit the output limit, and the whole service is lost.
+  const sizeBudget = (compact: boolean) =>
+    compact
+      ? `SIZE LIMIT (strict): your previous answer was too long and was cut off. Generate at most 8 files,
+each under 60 lines. Route handlers: validate input, return the documented shape, and leave business
+logic as a TODO. No tests, no comments beyond one line per function.`
+      : `SIZE LIMIT: this is runnable starter code, not a finished product. Keep each file under ~100 lines
+and the whole answer under ~700 lines (it must fit in one response). Route handlers validate input and return the documented shape;
+put deeper business logic behind a clearly marked TODO. No tests.`;
+
+  const buildPrompt = (compact: boolean) => `You are a senior backend engineer.
+Generate runnable *boilerplate* code for ONE microservice.
+
+${sizeBudget(compact)}
 
 Service details:
 - Service Name: ${serviceName}
@@ -1074,18 +1095,31 @@ Output JSON format:
 
   const usage = emptyUsage();
   try {
-    // JSON mode makes malformed output rare; regenerate once if it happens.
+    // Regenerate once if the output is malformed or was cut off at the
+    // output limit (truncated JSON); the retry asks for a smaller service.
+    let compact = false;
     for (let attempt = 0; ; attempt++) {
-      const res = await callModel({
-        model: MODELS.code,
-        contents: prompt,
-        jsonSchema: CODE_FILES_JSON_SCHEMA,
-      });
-      addUsage(usage, res.usage);
+      let text: string | null = null;
+      try {
+        const res = await callModel({
+          model: MODELS.code,
+          contents: buildPrompt(compact),
+          jsonSchema: CODE_FILES_JSON_SCHEMA,
+          // Cap the output so a runaway answer fails in ~1 minute, not 3.
+          config: { maxOutputTokens: CODE_MAX_OUTPUT_TOKENS },
+        });
+        addUsage(usage, res.usage);
+        text = res.text;
+      } catch (err) {
+        const truncated = err as Error & { truncated?: boolean; usage?: TokenUsage };
+        if (!truncated?.truncated) throw err;
+        if (truncated.usage) addUsage(usage, truncated.usage);
+        console.warn(`[AI] ${truncated.message}`);
+      }
 
       let parsed: ReturnType<typeof CodeFilesSchema.safeParse> | null = null;
       try {
-        parsed = CodeFilesSchema.safeParse(parseModelJson(res.text));
+        parsed = text == null ? null : CodeFilesSchema.safeParse(parseModelJson(text));
       } catch {
         parsed = null;
       }
@@ -1096,10 +1130,18 @@ Output JSON format:
         return { files, tokenUsage: usage };
       }
 
-      if (attempt >= MAX_REPAIR_ATTEMPTS) {
-        throw new Error("Model returned invalid code files JSON");
+      // Always allow the one smaller-budget retry: a cut-off answer is common.
+      if (attempt >= Math.max(1, MAX_REPAIR_ATTEMPTS)) {
+        throw new Error(
+          text == null
+            ? "Generated code was too long and got cut off. Try again, or simplify the service."
+            : "Model returned invalid code files JSON"
+        );
       }
-      console.warn(`[AI] Code files invalid for "${serviceName}", retrying`);
+      compact = true;
+      console.warn(
+        `[AI] Code for "${serviceName}" was ${text == null ? "cut off" : "invalid"}, retrying with a smaller budget`
+      );
     }
   } catch (error) {
     console.error("Error generating code:", error);
