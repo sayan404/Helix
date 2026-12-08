@@ -444,7 +444,7 @@ _Example: A $10 contribution gives you 12,750 tokens!_
    # AI_PROVIDER=anthropic                        # use Claude models instead
    # ANTHROPIC_API_KEY=your_anthropic_api_key
    JWT_SECRET=a_long_random_string   # required in production (openssl rand -base64 32)
-   AUTH_TOKEN_NAME=auth-token        # must match the session cookie name
+   # AUTH_TOKEN_NAME=auth-token      # optional: session cookie name
 
    # Optional: AI tuning
    GEMINI_MODEL_FAST=gemini-3.5-flash-lite   # prompt analysis

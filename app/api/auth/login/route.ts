@@ -3,6 +3,7 @@ import { z } from "zod";
 import { eq } from "drizzle-orm";
 import { db, schema } from "@/lib/db/drizzle";
 import { verifyPassword, generateToken } from "@/lib/auth/utils";
+import { AUTH_COOKIE_NAME } from "@/lib/auth/cookie";
 
 const loginSchema = z.object({
   email: z.string().email("Please provide a valid email address."),
@@ -88,7 +89,7 @@ export async function POST(request: Request) {
 
     // Set HTTP-only cookie
     response.cookies.set({
-      name: "auth-token",
+      name: AUTH_COOKIE_NAME,
       value: token,
       path: "/",
       httpOnly: true,
