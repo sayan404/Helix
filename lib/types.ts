@@ -1,19 +1,20 @@
 export interface SystemNode {
   id: string;
   name: string;
-  type:
-    | "service"
-    | "database"
-    | "cache"
-    | "queue"
-    | "gateway"
-    | "cdn"
-    | "load-balancer"
-    | "frontend"
-    | "mobile"
-    | "desktop";
+  /**
+   * Free-form role, e.g. "service", "vector-db", "workflow-engine",
+   * "payment-provider". How it behaves comes from kindOf() in lib/roles.
+   */
+  type: string;
   technology?: string;
   description?: string;
+  /** Instances/nodes to run; unset = default for the design's scaling model. */
+  replicas?: number;
+  /**
+   * Logo: "si:<slug>" for a brand icon, or a small uploaded data: image.
+   * Unset = picked automatically from the technology. Never sent to models.
+   */
+  logo?: string;
 }
 
 export interface SystemEdge {
@@ -71,7 +72,31 @@ export interface CostEstimation {
   assumptions: string[];
 }
 
+export interface SimulatedNode {
+  id: string;
+  name: string;
+  type: SystemNode["type"];
+  technology?: string;
+  /** Human-readable capacity model used, e.g. "Node.js instance". */
+  model: string;
+  instances: number;
+  /** Total sustainable throughput across instances. */
+  capacity_rps: number;
+  /** Calls this component receives per incoming request. */
+  calls_per_request: number;
+  /** Load at the target RPS. */
+  load_rps: number;
+  /** ρ at the target RPS (>= 1 means saturated). */
+  utilization: number;
+  /** Mean time spent in this component at the target RPS. */
+  latency_ms: number;
+  status: "ok" | "warm" | "hot" | "saturated";
+  /** False for async consumers: users don't wait on them. */
+  on_request_path: boolean;
+}
+
 export interface ScalabilityMetrics {
+  /** Entry RPS at which the first component saturates. */
   max_rps: number;
   avg_latency_ms: number;
   p95_latency_ms: number;
@@ -79,8 +104,24 @@ export interface ScalabilityMetrics {
   load_points: Array<{
     load: number;
     latency: number;
+    p95_latency?: number;
     success_rate: number;
   }>;
+  /** RPS the latency/utilization figures were evaluated at. */
+  target_rps?: number;
+  success_rate?: number;
+  bottleneck?: {
+    id: string;
+    name: string;
+    type: SystemNode["type"];
+    capacity_rps: number;
+    calls_per_request: number;
+    on_request_path: boolean;
+    suggestion: string;
+  } | null;
+  nodes?: SimulatedNode[];
+  assumptions?: string[];
+  note?: string;
 }
 
 export interface CodeTemplate {

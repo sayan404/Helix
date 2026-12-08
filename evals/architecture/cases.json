@@ -1,0 +1,152 @@
+[
+  {
+    "id": "url-shortener",
+    "prompt": "Design a URL shortener that handles 10k redirects per second with click analytics",
+    "expect": { "must_have_types": ["database", "cache"], "max_services": 12 }
+  },
+  {
+    "id": "chat-app",
+    "prompt": "Build a real-time chat application with group rooms, typing indicators and message history",
+    "expect": { "must_have_types": ["database"], "must_mention_any": [["websocket", "socket.io", "ws"]] }
+  },
+  {
+    "id": "landing-page",
+    "prompt": "Create a marketing landing page with a hero section, pricing table and FAQ",
+    "expect": { "kind": "frontend-only", "max_services": 4 }
+  },
+  {
+    "id": "todo-rest-api",
+    "prompt": "Create a REST API for a todo list with user accounts",
+    "expect": { "kind": "backend-only", "must_have_types": ["database"], "max_services": 6 }
+  },
+  {
+    "id": "ecommerce",
+    "prompt": "Design a scalable e-commerce platform with product catalog, cart, checkout and payment processing",
+    "expect": { "must_have_types": ["database", "cache"], "must_mention_any": [["payment"]] }
+  },
+  {
+    "id": "ride-hailing",
+    "prompt": "Create a ride-hailing system with real-time driver tracking, matching and fare calculation",
+    "expect": { "must_have_types": ["database"], "must_mention_any": [["websocket", "real-time", "realtime"], ["location", "geo"]] }
+  },
+  {
+    "id": "video-streaming",
+    "prompt": "Video on-demand streaming platform where creators upload videos that are transcoded to multiple resolutions",
+    "expect": { "must_have_types": ["cdn", "queue"], "must_mention_any": [["transcod"], ["object storage", "s3", "minio", "blob"]] }
+  },
+  {
+    "id": "nightly-etl",
+    "prompt": "Nightly ETL pipeline that ingests CSV files from object storage, cleans them and loads a data warehouse",
+    "expect": { "kind": "backend-only", "must_mention_any": [["python", "spark", "airflow", "dbt", "dagster"]] }
+  },
+  {
+    "id": "recommendations",
+    "prompt": "Product recommendation service using collaborative filtering, retrained daily on purchase history",
+    "expect": { "must_mention_any": [["python"]] }
+  },
+  {
+    "id": "notifications",
+    "prompt": "Notification service that sends email, SMS and push notifications with retries and user preferences",
+    "expect": { "kind": "backend-only", "must_have_types": ["queue"] }
+  },
+  {
+    "id": "personal-blog",
+    "prompt": "Simple personal blog with comments, maintained by a single developer on a small budget",
+    "expect": { "max_services": 5, "patterns_any": ["monolith", "layered", "serverless", "jamstack"] }
+  },
+  {
+    "id": "social-feed",
+    "prompt": "Social media news feed for 50 million users with follows, likes and personalized timelines",
+    "expect": { "must_have_types": ["database", "cache", "queue"] }
+  },
+  {
+    "id": "banking-ledger",
+    "prompt": "Double-entry banking ledger with strong consistency, idempotent transfers and an immutable audit log",
+    "expect": { "must_have_types": ["database"], "must_mention_any": [["postgres", "acid", "transaction", "cockroach", "spanner"], ["audit"]] }
+  },
+  {
+    "id": "iot-telemetry",
+    "prompt": "Ingest telemetry from 1 million IoT devices every 10 seconds and show near real-time dashboards",
+    "expect": { "must_have_types": ["queue", "database"], "must_mention_any": [["mqtt", "kafka", "kinesis", "pulsar"]] }
+  },
+  {
+    "id": "product-search",
+    "prompt": "Full-text product search with autocomplete, typo tolerance and faceted filters",
+    "expect": { "must_mention_any": [["elasticsearch", "opensearch", "meilisearch", "typesense", "solr"]] }
+  },
+  {
+    "id": "multiplayer-game",
+    "prompt": "Backend for a real-time multiplayer browser game with matchmaking and global leaderboards",
+    "expect": { "must_have_types": ["cache"], "must_mention_any": [["websocket", "webrtc", "udp", "socket.io"], ["leaderboard"]] }
+  },
+  {
+    "id": "file-sharing",
+    "prompt": "Cloud file storage and sharing service with folders, share links and file versioning",
+    "expect": { "must_have_types": ["database"], "must_mention_any": [["object storage", "s3", "minio", "blob"], ["version"]] }
+  },
+  {
+    "id": "clinic-booking",
+    "prompt": "Appointment booking app for clinics with calendars, cancellations and SMS reminders",
+    "expect": { "must_have_types": ["database"], "must_mention_any": [["queue", "scheduler", "cron", "bullmq", "job"]] }
+  },
+  {
+    "id": "react-dashboard",
+    "prompt": "Build a React dashboard page that shows charts from an existing third-party REST API",
+    "expect": { "kind": "frontend-only", "forbid_types": ["database", "queue"] }
+  },
+  {
+    "id": "sso-auth",
+    "prompt": "Centralized authentication service with OAuth2, SSO and MFA for several internal apps",
+    "expect": { "must_have_types": ["database"], "must_mention_any": [["oauth", "oidc", "openid"], ["mfa", "totp", "multi-factor"]] }
+  },
+  {
+    "id": "payment-webhooks",
+    "prompt": "Service that receives payment provider webhooks, verifies signatures, processes them idempotently and updates orders",
+    "expect": { "kind": "backend-only", "must_have_types": ["database"], "must_mention_any": [["idempot"], ["signature"]] }
+  },
+  {
+    "id": "food-delivery",
+    "prompt": "Food delivery app with restaurants, couriers, payments and live order tracking",
+    "expect": { "must_have_types": ["database", "queue"], "must_mention_any": [["websocket", "real-time", "realtime", "push"]] }
+  },
+  {
+    "id": "headless-cms",
+    "prompt": "Headless CMS with an editorial workflow, media library and a high-traffic public content API",
+    "expect": { "must_have_types": ["database"], "must_mention_any": [["cdn", "cache"]] }
+  },
+  {
+    "id": "log-aggregation",
+    "prompt": "Centralized log aggregation and search for 200 microservices with 30-day retention",
+    "expect": { "kind": "backend-only", "must_have_types": ["queue"], "must_mention_any": [["elasticsearch", "opensearch", "loki", "clickhouse"]] }
+  },
+  {
+    "id": "flash-sale-tickets",
+    "prompt": "Concert ticketing system that must survive a flash sale of 100k users in the first minute without overselling seats",
+    "expect": { "must_have_types": ["cache", "queue", "database"], "must_mention_any": [["lock", "reserv", "inventory", "hold"]] }
+  },
+  {
+    "id": "fitness-mobile",
+    "prompt": "Mobile fitness tracking app that records workouts offline and syncs them to a backend",
+    "expect": { "must_have_types": ["mobile", "database"], "must_mention_any": [["sync", "offline"]] }
+  },
+  {
+    "id": "desktop-notes",
+    "prompt": "Offline-first desktop note-taking app that syncs notes across a user's devices",
+    "expect": { "must_have_types": ["desktop"], "must_mention_any": [["sync", "crdt", "conflict"]] }
+  },
+  {
+    "id": "go-gateway",
+    "prompt": "Build a high-throughput API gateway service in Go with rate limiting and JWT validation",
+    "expect": { "kind": "backend-only", "must_mention_any": [["go", "golang"], ["rate limit", "rate-limit", "ratelimit"]] }
+  },
+  {
+    "id": "fastapi-survey",
+    "prompt": "Create a FastAPI backend for a survey app with questionnaires and response export",
+    "expect": { "kind": "backend-only", "must_mention_any": [["fastapi"]] }
+  },
+  {
+    "id": "docs-site",
+    "prompt": "Static documentation website generated from markdown files with client-side search",
+    "expect": { "kind": "frontend-only", "max_services": 3, "forbid_types": ["database", "queue"] }
+  }
+]

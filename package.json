@@ -7,13 +7,16 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
+    "test": "node --test \"lib/**/*.test.ts\" \"evals/**/*.test.ts\"",
+    "eval": "tsx evals/architecture/run.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "db:push": "drizzle-kit push",
-    "db:baseline": "node ./scripts/drizzle.config.js"
+    "db:baseline": "node ./scripts/db-baseline.mjs"
   },
   "dependencies": {
-    "@google/genai": "^0.3.0",
+    "@anthropic-ai/sdk": "^1.18.0",
+    "@google/genai": "^3.8.0",
     "@neondatabase/serverless": "^1.0.2",
     "@radix-ui/react-dialog": "^1.0.5",
     "@radix-ui/react-dropdown-menu": "^2.0.6",
@@ -32,7 +35,7 @@
     "d3": "^7.9.0",
     "dagre": "^0.8.5",
     "drizzle-orm": "^0.45.0",
-    "html2canvas": "^1.4.1",
+    "html-to-image": "1.11.11",
     "jose": "^6.1.3",
     "jsonwebtoken": "^9.0.3",
     "lucide-react": "^0.344.0",
@@ -40,6 +43,7 @@
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "reactflow": "^11.11.4",
+    "simple-icons": "^16.40.0",
     "tailwind-merge": "^2.2.1",
     "tailwindcss-animate": "^1.0.7",
     "uuid": "^13.0.0",
@@ -57,6 +61,7 @@
     "drizzle-kit": "^0.31.8",
     "postcss": "^8.4.35",
     "tailwindcss": "^3.4.1",
+    "tsx": "^4.23.15",
     "typescript": "^5"
   }
 }

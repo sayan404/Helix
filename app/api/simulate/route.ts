@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { simulateLoad } from '@/lib/utils/cost-estimator';
+import { simulateArchitecture } from '@/lib/sim/load-simulator';
 import { ArchitectureBlueprint } from '@/lib/types';
 import { monitorApiRoute } from "@/lib/monitoring/api-monitoring";
 import * as Sentry from "@sentry/nextjs";
@@ -11,14 +11,26 @@ export async function POST(request: NextRequest) {
       try {
         const architecture: ArchitectureBlueprint = await request.json();
 
-        if (!architecture || !architecture.services) {
+        if (
+          !architecture ||
+          !Array.isArray(architecture.services) ||
+          (architecture.connections && !Array.isArray(architecture.connections))
+        ) {
           return NextResponse.json(
             { error: 'Valid architecture blueprint required' },
             { status: 400 }
           );
         }
 
-        const metrics = simulateLoad(architecture);
+        const targetParam = Number(
+          new URL(request.url).searchParams.get('targetRps')
+        );
+        const metrics = simulateArchitecture(architecture, {
+          targetRps:
+            Number.isFinite(targetParam) && targetParam > 0
+              ? Math.min(targetParam, 10_000_000)
+              : undefined,
+        });
 
         return NextResponse.json(metrics);
       } catch (error) {

@@ -1,10 +1,10 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { verifyTokenEdge } from "./lib/auth/utils";
+import { AUTH_COOKIE_NAME } from "./lib/auth/cookie";
 
 const ACCESS_COOKIE_NAME = process.env.ACCESS_COOKIE_NAME || "";
 const ACCESS_COOKIE_VALUE = process.env.ACCESS_COOKIE_VALUE || "";
-const AUTH_TOKEN_NAME = process.env.AUTH_TOKEN_NAME || "";
 const EARLY_ACCESS_DISABLED =
   process.env.EARLY_ACCESS_DISABLE?.toLowerCase() === "true";
 const AUTH_ENABLED = process.env.AUTH_ENABLED?.toLowerCase() !== "false"; // Default to enabled
@@ -41,7 +41,7 @@ export async function middleware(request: NextRequest) {
 
   // If auth is enabled, check for user authentication
   if (AUTH_ENABLED) {
-    const authToken = request.cookies.get(AUTH_TOKEN_NAME)?.value;
+    const authToken = request.cookies.get(AUTH_COOKIE_NAME)?.value;
 
     if (authToken) {
       // Use Edge-compatible token verification

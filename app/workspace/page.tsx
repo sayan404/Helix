@@ -5,13 +5,10 @@ import { Button } from "@/components/ui/button";
 import {
   Card,
   CardContent,
-  CardDescription,
-  CardFooter,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Textarea } from "@/components/ui/textarea";
 import {
   ArchitectureBlueprint,
   ScalabilityMetrics,
@@ -31,7 +28,6 @@ import {
   Box,
   Network,
   MessageSquare,
-  Send,
   LogOut,
   User,
   ChevronDown,
@@ -43,24 +39,66 @@ import {
   Star,
   Coins,
   MessageSquarePlus,
+  Package,
 } from "lucide-react";
 import DiagramEditorWrapper from "@/components/diagram/DiagramEditor";
-import componentLibrary from "@/components/diagram/componentLibrary.json";
-import { FolderOpen, Clock } from "lucide-react";
+import { kindOf } from "@/lib/roles";
 import { LoadSimulationChart } from "@/components/LoadSimulationChart";
 import { useRouter } from "next/navigation";
 import { useToast } from "@/components/ui/use-toast";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
+import {
+  CodeGenProgress,
+  type CodeGenProgressState,
+} from "@/components/workspace/CodeGenProgress";
+import { Input } from "@/components/ui/input";
+import {
+  ArchitectPanel,
+  type AgentRun,
+  type ChatMessage,
+  type ChatMode,
+  type DesignCardData,
+} from "@/components/workspace/ArchitectPanel";
+import { ProjectsBar } from "@/components/workspace/ProjectsBar";
 
-type ChatMode = "generate" | "evaluate";
-
-type ChatMessage = {
-  id: string;
-  role: "user" | "assistant";
-  content: string;
-  mode: ChatMode;
-  timestamp: string;
+const LOAD_BAR_COLORS: Record<string, string> = {
+  ok: "bg-emerald-500",
+  warm: "bg-amber-400",
+  hot: "bg-orange-500",
+  saturated: "bg-red-500",
 };
+
+function toDesignCard(
+  arch: ArchitectureBlueprint,
+  isIteration: boolean,
+  validation?: DesignCardData["validation"]
+): DesignCardData {
+  return {
+    isIteration,
+    summary: arch.summary || "",
+    services: (arch.services || []).map((s) => ({
+      id: s.id,
+      name: s.name,
+      type: s.type,
+      technology: s.technology,
+    })),
+    connectionCount: (arch.connections || []).length,
+    patterns: arch.patterns || [],
+    scalingModel: arch.scaling_model || "horizontal",
+    monthlyCost: arch.estimated_cost?.monthly_cost,
+    validation,
+  };
+}
+
+/**
+ * Per-service code generation is switched off: the spec pack (AGENTS.md,
+ * docs, OpenAPI per service) gives coding agents what they need to write
+ * the real code. Set to true to bring back the Code tab.
+ */
+const CODEGEN_ENABLED = false;
+
+const REVIEW_PROMPT =
+  "Review this design: what are the biggest risks, single points of failure and scaling limits? Prioritize the top fixes.";
 
 // Helper function to determine if architecture is frontend-only
 const isFrontendOnly = (arch: ArchitectureBlueprint | null): boolean => {
@@ -95,10 +133,23 @@ export default function Home() {
   const [codeTemplates, setCodeTemplates] = useState<CodeTemplate[]>([]);
   const [isLoadingCodeTemplates, setIsLoadingCodeTemplates] = useState(false);
   const [isSimulating, setIsSimulating] = useState(false);
+  const [simTargetRps, setSimTargetRps] = useState("");
   const [isGeneratingCode, setIsGeneratingCode] = useState(false);
+  const [codeProgress, setCodeProgress] = useState<CodeGenProgressState | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatInput, setChatInput] = useState("");
   const [chatMode, setChatMode] = useState<ChatMode>("generate");
+  const [isOptimizing, setIsOptimizing] = useState(false);
+  const [activeTab, setActiveTab] = useState("design");
+  // Code is generated per backend "service" component.
+  const hasCodeServices =
+    CODEGEN_ENABLED &&
+    !!architecture?.services?.some((s) => kindOf(s.type, s.technology) === "service");
+  const [isExportingSpec, setIsExportingSpec] = useState(false);
+  useEffect(() => {
+    if (!hasCodeServices && activeTab === "code") setActiveTab("design");
+  }, [hasCodeServices, activeTab]);
+  const [focusRequest, setFocusRequest] = useState<{ id: string; nonce: number } | null>(null);
   const [isChatting, setIsChatting] = useState(false);
   const [currentUser, setCurrentUser] = useState<{
     id: number;
@@ -112,7 +163,6 @@ export default function Home() {
   } | null>(null);
   const [pastProjects, setPastProjects] = useState<ArchitectureBlueprint[]>([]);
   const [isLoadingPastProjects, setIsLoadingPastProjects] = useState(false);
-  const [isPastProjectsOpen, setIsPastProjectsOpen] = useState(true);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const [collapsedServices, setCollapsedServices] = useState<
     Record<string, boolean>
@@ -187,7 +237,6 @@ export default function Home() {
       .then((data) => {
         if (data?.ok && data?.architectures) {
           // API already returns architectures sorted by newest first
-          // Limit to max 2 projects for display in Past Projects section
           setPastProjects(data.architectures);
         }
       })
@@ -241,7 +290,7 @@ export default function Home() {
           .then((res) => res.json())
           .then((archData) => {
             if (archData?.ok && archData?.architectures) {
-              setPastProjects(archData.architectures.slice(0, 2));
+              setPastProjects(archData.architectures);
             }
           })
           .catch((error) => {
@@ -271,7 +320,7 @@ export default function Home() {
     setCodeTemplates([]);
     setIsLoadingCodeTemplates(false);
     // Load saved code templates (if this architecture came from DB)
-    if (dbId) {
+    if (dbId && CODEGEN_ENABLED) {
       setIsLoadingCodeTemplates(true);
       fetch(`/api/code-templates?architectureId=${dbId}`, {
         credentials: "include",
@@ -336,6 +385,7 @@ export default function Home() {
         role: "assistant",
         mode: "generate",
         content: summary,
+        design: toDesignCard(arch, true),
         timestamp: new Date().toISOString(),
       });
     } else {
@@ -355,6 +405,7 @@ export default function Home() {
         role: "assistant",
         mode: "generate",
         content: summary,
+        design: toDesignCard(arch, false),
         timestamp: new Date().toISOString(),
       });
     }
@@ -363,16 +414,20 @@ export default function Home() {
     setMessages(newMessages);
   };
 
-  const handleChatSubmit = async (event?: React.FormEvent<HTMLFormElement>) => {
+  const handleChatSubmit = async (
+    event?: React.FormEvent<HTMLFormElement>,
+    override?: { message: string; mode: ChatMode }
+  ) => {
     event?.preventDefault();
-    const message = chatInput.trim();
-    if (!message) return;
+    const message = (override?.message ?? chatInput).trim();
+    const mode: ChatMode = override?.mode ?? chatMode;
+    if (!message || isChatting) return;
 
     const userMessage: ChatMessage = {
       id: `user-${Date.now()}`,
       role: "user",
       content: message,
-      mode: chatMode,
+      mode,
       timestamp: new Date().toISOString(),
     };
 
@@ -382,11 +437,11 @@ export default function Home() {
       const cleaned = prev.filter((m) => !m.id.startsWith("assistant-final-"));
       return [...cleaned, userMessage];
     });
-    setChatInput("");
+    if (!override) setChatInput("");
     setIsChatting(true);
 
     try {
-      if (chatMode === "generate") {
+      if (mode === "generate") {
         // Prepare request body with current architecture if it exists
         const requestBody: {
           prompt: string;
@@ -445,6 +500,7 @@ export default function Home() {
 
         const data: ArchitectureBlueprint & {
           dbId?: number;
+          validation?: DesignCardData["validation"];
           error?: string;
           redirect?: string;
           quota?: {
@@ -505,8 +561,7 @@ export default function Home() {
           .then((archData) => {
             if (archData?.ok && archData?.architectures) {
               // API already returns architectures sorted by newest first
-              // Limit to max 2 projects for display in Past Projects section
-              setPastProjects(archData.architectures.slice(0, 2));
+              setPastProjects(archData.architectures);
             }
           })
           .catch((error) => {
@@ -522,6 +577,7 @@ export default function Home() {
             content: isIteration
               ? `Updated the architecture with ${data.services.length} components.\n\n${data.summary}`
               : `Generated a new architecture with ${data.services.length} components.\n\n${data.summary}`,
+            design: toDesignCard(data, isIteration, data.validation),
             timestamp: new Date().toISOString(),
           },
         ]);
@@ -572,7 +628,7 @@ export default function Home() {
         {
           id: `assistant-${Date.now()}`,
           role: "assistant",
-          mode: chatMode,
+          mode,
           content:
             "Something went wrong while contacting the AI. Please try again in a moment.",
           timestamp: new Date().toISOString(),
@@ -584,12 +640,151 @@ export default function Home() {
     }
   };
 
+  const handleReview = () => {
+    handleChatSubmit(undefined, { message: REVIEW_PROMPT, mode: "evaluate" });
+  };
+
+  const handleFocusComponent = (id: string) => {
+    setActiveTab("design");
+    setFocusRequest({ id, nonce: Date.now() });
+  };
+
+  const updateAgentMessage = (id: string, update: (run: AgentRun) => AgentRun) => {
+    setMessages((prev) =>
+      prev.map((m) => (m.id === id && m.agent ? { ...m, agent: update(m.agent) } : m))
+    );
+  };
+
+  const handleOptimize = async (goal: { targetRps: number; maxP95Ms?: number }) => {
+    if (!architecture || isOptimizing) return;
+    const msgId = `assistant-agent-${Date.now()}`;
+    setMessages((prev) => [
+      ...prev.filter((m) => !m.id.startsWith("assistant-final-")),
+      {
+        id: `user-${Date.now()}`,
+        role: "user",
+        mode: "generate",
+        content: `Optimize this design for ${goal.targetRps.toLocaleString()} RPS${
+          goal.maxP95Ms ? ` with p95 ≤ ${goal.maxP95Ms} ms` : ""
+        }`,
+        timestamp: new Date().toISOString(),
+      },
+      {
+        id: msgId,
+        role: "assistant",
+        mode: "generate",
+        content: "",
+        timestamp: new Date().toISOString(),
+        agent: { goal, status: "running", steps: [] },
+      },
+    ]);
+    setIsOptimizing(true);
+
+    try {
+      const response = await fetch("/api/optimize", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ architecture, architectureId, ...goal }),
+      });
+      const contentType = response.headers.get("content-type") || "";
+      if (!response.ok || !contentType.includes("text/event-stream") || !response.body) {
+        const err = await response.json().catch(() => ({} as any));
+        throw new Error(
+          err?.redirect ? "Token limit reached." : err?.error || "The optimizer failed to start."
+        );
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let idx;
+        while ((idx = buffer.indexOf("\n\n")) !== -1) {
+          const frame = buffer.slice(0, idx);
+          buffer = buffer.slice(idx + 2);
+          let event = "message";
+          const dataLines: string[] = [];
+          for (const line of frame.split("\n")) {
+            if (line.startsWith("event:")) event = line.slice(6).trim();
+            else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+          }
+          if (!dataLines.length) continue;
+          const data = JSON.parse(dataLines.join("\n"));
+          if (event === "start") {
+            updateAgentMessage(msgId, (r) => ({ ...r, baseline: data.baseline }));
+          } else if (event === "step") {
+            updateAgentMessage(msgId, (r) => ({ ...r, steps: [...r.steps, data] }));
+          } else if (event === "done") {
+            updateAgentMessage(msgId, (r) => ({ ...r, status: "done", result: data }));
+            if (!data.changes?.length) {
+              // Nothing to apply; show the fresh simulation right away.
+              setScalabilityMetrics(data.metrics);
+            }
+          } else if (event === "error") {
+            updateAgentMessage(msgId, (r) => ({ ...r, status: "error", error: data.error }));
+          }
+        }
+      }
+    } catch (error) {
+      console.error("Optimizer error:", error);
+      updateAgentMessage(msgId, (r) => ({
+        ...r,
+        status: "error",
+        error: error instanceof Error ? error.message : "The optimizer failed.",
+      }));
+    } finally {
+      // A stream that closed without "done" is a failure, not a hang.
+      updateAgentMessage(msgId, (r) =>
+        r.status === "running" ? { ...r, status: "error", error: "The optimizer stopped unexpectedly." } : r
+      );
+      setIsOptimizing(false);
+      fetchTokenQuota();
+    }
+  };
+
+  const handleApplyAgentRun = async (messageId: string) => {
+    const run = messages.find((m) => m.id === messageId)?.agent;
+    if (!run?.result || !architecture) return;
+    const next: ArchitectureBlueprint = {
+      ...architecture,
+      services: run.result.architecture.services,
+      connections: run.result.architecture.connections,
+      // The agent documents components it adds and prunes ones it removes.
+      workflow_documentation:
+        run.result.architecture.workflow_documentation ?? architecture.workflow_documentation,
+      updated_at: new Date().toISOString(),
+    };
+    setArchitecture(next);
+    setScalabilityMetrics(run.result.metrics);
+    updateAgentMessage(messageId, (r) => ({ ...r, decision: "applied" }));
+    toast({
+      title: "Optimizations applied",
+      description: `${run.result.changes.length} change${
+        run.result.changes.length === 1 ? "" : "s"
+      } applied${architectureId ? " and saved" : ""}.`,
+    });
+    if (architectureId) await handleWhiteboardSave(next);
+  };
+
+  const handleDiscardAgentRun = (messageId: string) => {
+    updateAgentMessage(messageId, (r) => ({ ...r, decision: "discarded" }));
+  };
+
   const handleSimulate = async () => {
     if (!architecture) return;
 
     setIsSimulating(true);
     try {
-      const response = await fetch("/api/simulate", {
+      const target = Number(simTargetRps);
+      const query =
+        Number.isFinite(target) && target > 0
+          ? `?targetRps=${Math.round(target)}`
+          : "";
+      const response = await fetch(`/api/simulate${query}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include", // Include cookies
@@ -618,7 +813,7 @@ export default function Home() {
     setIsGeneratingCode(true);
     try {
       const services = architecture.services.filter(
-        (s) => s.type === "service"
+        (s) => kindOf(s.type, s.technology) === "service"
       );
       const templates: CodeTemplate[] = [];
       const failures: Array<{
@@ -631,6 +826,15 @@ export default function Home() {
 
       // Stream progress/results service-by-service (single request).
       setCodeTemplates([]);
+      setCodeProgress({
+        startedAt: Date.now(),
+        services: Object.fromEntries(services.map((s) => [s.name, "pending" as const])),
+      });
+      setActiveTab("code");
+      const markService = (name: string, state: "generating" | "done" | "error") =>
+        setCodeProgress((p) =>
+          p ? { ...p, services: { ...p.services, [name]: state } } : p
+        );
       const response = await fetch("/api/generate-code?stream=1", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -641,7 +845,18 @@ export default function Home() {
             serviceName: s.name,
             serviceType: s.type,
             technology: s.technology,
+            serviceId: s.id,
           })),
+          // Context for designs that haven't been saved yet.
+          architecture: architectureId
+            ? undefined
+            : {
+                services: architecture.services,
+                connections: architecture.connections,
+                summary: architecture.summary,
+                product_description: architecture.product_description,
+                workflow_documentation: architecture.workflow_documentation,
+              },
         }),
       });
 
@@ -686,7 +901,12 @@ export default function Home() {
       };
 
       const handleEvent = (event: string, data: any) => {
+        if (event === "service_start" && data?.serviceName) {
+          markService(data.serviceName, "generating");
+          return;
+        }
         if (event === "service_complete" && data?.service_name) {
+          markService(data.service_name, "done");
           const tpl: CodeTemplate = {
             service_name: data.service_name,
             files: data.files || {},
@@ -697,6 +917,7 @@ export default function Home() {
         }
 
         if (event === "service_error" && data?.serviceName) {
+          markService(data.serviceName, "error");
           failures.push({
             serviceName: data.serviceName,
             status: data.status,
@@ -762,6 +983,14 @@ export default function Home() {
               : "All services generated successfully!",
           variant: failures.length > 0 ? "destructive" : "success",
         });
+      } else if (templates.length) {
+        toast({
+          title: "Code generated",
+          description: `Boilerplate for ${templates.length} service${
+            templates.length === 1 ? "" : "s"
+          } is in the Code tab.`,
+          variant: "success",
+        });
       }
     } catch (error) {
       console.error("Error generating code:", error);
@@ -772,6 +1001,7 @@ export default function Home() {
       });
     } finally {
       setIsGeneratingCode(false);
+      setCodeProgress(null);
       fetchTokenQuota();
     }
   };
@@ -832,6 +1062,48 @@ export default function Home() {
       return JSON.stringify(content, null, 2);
     }
     return String(content);
+  };
+
+  const handleExportSpecPack = async () => {
+    if (!architecture?.services?.length) return;
+    setIsExportingSpec(true);
+    try {
+      const response = await fetch("/api/spec-pack", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ architecture, simulation: scalabilityMetrics }),
+      });
+      if (!response.ok) {
+        const err = await response.json().catch(() => ({}));
+        throw new Error(err?.error || "Failed to export spec pack");
+      }
+      const filename =
+        response.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/)?.[1] ||
+        "helix-spec.zip";
+      const url = URL.createObjectURL(await response.blob());
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      toast({
+        title: "Spec pack downloaded",
+        description: "Unzip it and give prompts/build.md to Claude Code, Cursor or Copilot.",
+        variant: "success",
+      });
+    } catch (error) {
+      console.error("Error exporting spec pack:", error);
+      toast({
+        title: "Export failed",
+        description: (error as Error).message,
+        variant: "destructive",
+      });
+    } finally {
+      setIsExportingSpec(false);
+    }
   };
 
   const handleCopyCode = (code: string | object, id: string) => {
@@ -1094,305 +1366,67 @@ export default function Home() {
 
       <main className="relative container mx-auto px-1 py-2 flex-1 overflow-hidden">
         <div className="grid grid-cols-1 md:grid-cols-12 gap-2 h-full overflow-hidden">
-          <div className="md:col-span-4 lg:col-span-3 flex flex-col min-h-0 max-h-full">
-            <div className="space-y-6 overflow-y-auto custom-scrollbar pr-2 flex-1 min-h-0">
-              {/* Past Projects Section */}
+          {/* Scrolls only on very short screens, so the chat input stays reachable. */}
+          <div className="md:col-span-4 lg:col-span-3 flex flex-col min-h-0 max-h-full overflow-y-auto custom-scrollbar">
+            <div className="flex flex-col gap-2 flex-1 min-h-0">
+              <div className="min-h-0 flex-1">
+                <ArchitectPanel
+                  messages={messages}
+                  isChatting={isChatting}
+                  chatInput={chatInput}
+                  onChatInputChange={setChatInput}
+                  onSubmit={(e) => handleChatSubmit(e)}
+                  chatMode={chatMode}
+                  onChatModeChange={setChatMode}
+                  tokensExhausted={Boolean(tokenQuota && tokenQuota.tokensLeft <= 0)}
+                  hasArchitecture={Boolean(architecture?.services?.length)}
+                  currentMaxRps={scalabilityMetrics?.max_rps}
+                  isOptimizing={isOptimizing}
+                  isSimulating={isSimulating}
+                  onFocusComponent={handleFocusComponent}
+                  onSimulate={() => {
+                    setActiveTab("simulation");
+                    handleSimulate();
+                  }}
+                  onReview={handleReview}
+                  onOptimize={handleOptimize}
+                  onApplyAgentRun={handleApplyAgentRun}
+                  onDiscardAgentRun={handleDiscardAgentRun}
+                  listRef={chatListRef}
+                />
+              </div>
+
               {(isLoadingPastProjects || pastProjects.length > 0) && (
-                <Card className="border-slate-800/50 bg-slate-900/50 backdrop-blur-xl shadow-2xl">
-                  <CardHeader className="pb-3">
-                    <div className="flex items-center justify-between gap-3">
-                      <button
-                        onClick={() =>
-                          setIsPastProjectsOpen(!isPastProjectsOpen)
-                        }
-                        className="flex-1 flex items-center justify-between gap-2 group"
-                      >
-                        <div className="flex items-center gap-2.5">
-                          <div className="p-1.5 rounded-lg bg-blue-500/10 group-hover:bg-blue-500/20 transition-colors">
-                            <FolderOpen className="w-4 h-4 text-blue-400 transition-transform duration-300 group-hover:scale-110" />
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <CardTitle className="text-sm font-semibold text-slate-100 group-hover:text-blue-300 transition-colors">
-                              Projects
-                            </CardTitle>
-                            <span className="text-xs font-medium px-1.5 py-0.5 rounded-md bg-slate-800/50 text-slate-400 group-hover:text-slate-300 transition-colors">
-                              {isLoadingPastProjects
-                                ? "…"
-                                : pastProjects.length}
-                            </span>
-                          </div>
-                        </div>
-                        <Button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setMessages([]);
-                            setChatInput("");
-                            setArchitecture(null);
-                            setArchitectureId(null);
-                            // Scroll to chat input
-                            setTimeout(() => {
-                              const chatInput = document.querySelector(
-                                'textarea[placeholder*="Describe"]'
-                              ) as HTMLTextAreaElement;
-                              if (chatInput) {
-                                chatInput.focus();
-                                chatInput.scrollIntoView({
-                                  behavior: "smooth",
-                                  block: "center",
-                                });
-                              }
-                            }, 100);
-                          }}
-                          variant="outline"
-                          size="sm"
-                          className="border-slate-700/50 hover:border-blue-500/50 hover:bg-blue-500/10 text-slate-300 hover:text-blue-400 transition-all duration-200 shadow-sm hover:shadow-md hover:scale-105"
-                          title="Start a new chat"
-                        >
-                          <MessageSquarePlus className="w-4 h-4 mr-1.5" />
-                          <span className="text-xs font-medium">New Chat</span>
-                        </Button>
-                        <div className="transition-transform duration-300 ease-in-out group-hover:scale-110">
-                          {isPastProjectsOpen ? (
-                            <ChevronUp className="w-4 h-4 text-slate-400 group-hover:text-blue-400 transition-colors" />
-                          ) : (
-                            <ChevronDown className="w-4 h-4 text-slate-400 group-hover:text-blue-400 transition-colors" />
-                          )}
-                        </div>
-                      </button>
-                    </div>
-                  </CardHeader>
-                  <div
-                    className={`overflow-hidden transition-all duration-300 ease-in-out ${
-                      isPastProjectsOpen
-                        ? "max-h-[600px] opacity-100"
-                        : "max-h-0 opacity-0"
-                    }`}
-                  >
-                    <CardContent
-                      className={`space-y-2 pt-0 ${
-                        pastProjects.length > 2
-                          ? "overflow-y-auto max-h-[140px]"
-                          : ""
-                      }`}
-                    >
-                      {isLoadingPastProjects ? (
-                        <div className="flex items-center justify-center gap-2 py-4 text-xs text-slate-500">
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          Loading past projects...
-                        </div>
-                      ) : (
-                        pastProjects.map((project) => {
-                          const formatDate = (dateString: string) => {
-                            const date = new Date(dateString);
-                            const now = new Date();
-                            const diffMs = now.getTime() - date.getTime();
-                            const diffDays = Math.floor(
-                              diffMs / (1000 * 60 * 60 * 24)
-                            );
-
-                            if (diffDays === 0) return "Today";
-                            if (diffDays === 1) return "Yesterday";
-                            if (diffDays < 7) return `${diffDays} days ago`;
-                            if (diffDays < 30)
-                              return `${Math.floor(diffDays / 7)} weeks ago`;
-                            if (diffDays < 365)
-                              return `${Math.floor(diffDays / 30)} months ago`;
-                            return date.toLocaleDateString();
-                          };
-
-                          return (
-                            <button
-                              key={project.id}
-                              onClick={() => handleLoadArchitecture(project)}
-                              className="w-full flex flex-col gap-2 p-3 rounded-lg border border-slate-800/50 bg-slate-950/40 hover:bg-blue-500/10 hover:border-blue-500/50 cursor-pointer transition-all duration-200 group text-left shadow-sm hover:shadow-md"
-                            >
-                              <div className="flex items-start justify-between gap-2">
-                                <span className="text-xs font-medium text-slate-200 group-hover:text-blue-300 line-clamp-2 flex-1 transition-colors">
-                                  {project.prompt ||
-                                    project.summary ||
-                                    "Untitled Project"}
-                                </span>
-                              </div>
-                              <div className="flex items-center gap-3 text-[10px] text-slate-500 group-hover:text-slate-400 transition-colors">
-                                <div className="flex items-center gap-1">
-                                  <Clock className="w-3 h-3" />
-                                  <span>{formatDate(project.updated_at)}</span>
-                                </div>
-                                <div className="flex items-center gap-3 ml-auto">
-                                  <div className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-800/30 group-hover:bg-slate-800/50 transition-colors">
-                                    <Server className="w-3 h-3" />
-                                    <span>{project.services.length}</span>
-                                  </div>
-                                  <div className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-800/30 group-hover:bg-slate-800/50 transition-colors">
-                                    <Network className="w-3 h-3" />
-                                    <span>{project.connections.length}</span>
-                                  </div>
-                                </div>
-                              </div>
-                            </button>
-                          );
-                        })
-                      )}
-                    </CardContent>
-                  </div>
-                </Card>
+                <ProjectsBar
+                  projects={pastProjects}
+                  loading={isLoadingPastProjects}
+                  activeId={architectureId}
+                  onOpen={handleLoadArchitecture}
+                  onNewChat={() => {
+                    setMessages([]);
+                    setChatInput("");
+                    setArchitecture(null);
+                    setArchitectureId(null);
+                    setTimeout(() => {
+                      (
+                        document.querySelector(
+                          'textarea[placeholder*="Describe"]'
+                        ) as HTMLTextAreaElement | null
+                      )?.focus();
+                    }, 100);
+                  }}
+                />
               )}
-
-              <Card className="border-slate-800/50 bg-slate-900/50 backdrop-blur-xl shadow-2xl ">
-                <CardHeader className="pb-4">
-                  <div className="flex items-center gap-2">
-                    <div className="p-2 bg-blue-500/10 rounded-lg">
-                      <MessageSquare className="w-5 h-5 text-blue-400" />
-                    </div>
-                    <div>
-                      <CardTitle className="text-sm text-slate-100">
-                        AI System Architect
-                      </CardTitle>
-                      <CardDescription className="text-slate-400 text-xs">
-                        Chat to generate blueprints or request evaluations
-                      </CardDescription>
-                    </div>
-                  </div>
-                </CardHeader>
-                <CardContent className="space-y-4">
-                  {/* <div className="flex items-center gap-2">
-                  <span className="text-xs uppercase tracking-wider text-slate-500">
-                    Mode
-                  </span>
-                  <select
-                    value={chatMode}
-                    onChange={(event) =>
-                      setChatMode(event.target.value as ChatMode)
-                    }
-                    className="flex-1 bg-slate-950/70 border border-slate-800 rounded-lg px-3 py-1.5 text-sm text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:border-blue-500/40"
-                  >
-                    <option value="generate">Generate architecture</option>
-                    <option value="evaluate">Evaluate current design</option>
-                  </select>
-                </div> */}
-                  <div
-                    ref={chatListRef}
-                    className="h-40 overflow-y-auto space-y-3 pr-2"
-                  >
-                    {messages.length ? (
-                      messages.map((msg) => {
-                        const isAssistant = msg.role === "assistant";
-                        return (
-                          <div
-                            key={msg.id}
-                            className={`rounded-xl border px-3 py-2 text-sm whitespace-pre-wrap ${
-                              isAssistant
-                                ? "bg-slate-900/80 border-slate-800 text-slate-200"
-                                : "bg-blue-500/10 border-blue-500/30 text-blue-100"
-                            }`}
-                          >
-                            <div className="flex items-center justify-between text-[10px] uppercase tracking-wider mb-1 text-slate-500">
-                              <span>{isAssistant ? "Helix AI" : "You"}</span>
-                              <span>
-                                {msg.mode === "generate" && !isAssistant
-                                  ? "Generate"
-                                  : msg.mode === "evaluate" && isAssistant
-                                  ? "Evaluate"
-                                  : "Cuurent Contex"}
-                              </span>
-                            </div>
-                            <p className="leading-relaxed whitespace-pre-wrap">
-                              {msg.content}
-                            </p>
-                            <div className="mt-2 text-[10px] text-slate-500">
-                              {new Date(msg.timestamp).toLocaleTimeString([], {
-                                hour: "2-digit",
-                                minute: "2-digit",
-                              })}
-                            </div>
-                          </div>
-                        );
-                      })
-                    ) : (
-                      <div className="rounded-sm border border-slate-800 bg-slate-950/70 p-2 text-sm text-slate-500">
-                        Describe the platform you want to build to generate a
-                        fresh design, or to iterate on an existing architecture.
-                      </div>
-                    )}
-                    {isChatting && (
-                      <div className="flex items-center gap-2 text-xs text-slate-500">
-                        <Loader2 className="w-3 h-3 animate-spin" />
-                        Thinking...
-                      </div>
-                    )}
-                  </div>
-                </CardContent>
-                <CardFooter>
-                  <form
-                    onSubmit={handleChatSubmit}
-                    className="w-full space-y-3"
-                  >
-                    <div className="relative">
-                      <Textarea
-                        value={chatInput}
-                        onChange={(event) => setChatInput(event.target.value)}
-                        rows={3}
-                        placeholder={
-                          tokenQuota && tokenQuota.tokensLeft <= 0
-                            ? "Token limit reached. Please support the project to continue..."
-                            : chatMode === "generate"
-                            ? "Describe the system you need..."
-                            : "Ask for feedback, risks, or improvements..."
-                        }
-                        disabled={
-                          isChatting ||
-                          (tokenQuota ? tokenQuota.tokensLeft <= 0 : false)
-                        }
-                        className={`bg-slate-950/60 border-slate-800 text-slate-200 placeholder:text-slate-600 focus:border-blue-500/50 focus:ring-blue-500/20 resize-none ${
-                          tokenQuota && tokenQuota.tokensLeft <= 0
-                            ? "cursor-not-allowed opacity-50"
-                            : ""
-                        }`}
-                        title={
-                          tokenQuota && tokenQuota.tokensLeft <= 0
-                            ? "You have reached token limit. Please support the project to continue."
-                            : undefined
-                        }
-                      />
-                    </div>
-                    <div className="flex items-center justify-between text-xs text-slate-500">
-                      <span>Shift + Enter for newline</span>
-                      <Button
-                        type="submit"
-                        disabled={
-                          isChatting ||
-                          !chatInput.trim() ||
-                          (tokenQuota ? tokenQuota.tokensLeft <= 0 : false)
-                        }
-                        className="bg-blue-600 hover:bg-blue-500 text-white"
-                        title={
-                          tokenQuota && tokenQuota.tokensLeft <= 0
-                            ? "You have reached token limit. Please support the project to continue."
-                            : undefined
-                        }
-                      >
-                        {isChatting ? (
-                          <>
-                            <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                            Sending...
-                          </>
-                        ) : (
-                          <>
-                            <Send className="w-4 h-4 mr-2" />
-                            Send
-                          </>
-                        )}
-                      </Button>
-                    </div>
-                  </form>
-                </CardFooter>
-              </Card>
             </div>
           </div>
 
           {/* Right Section - Visualization */}
           <div className="md:col-span-8 lg:col-span-9 min-h-0">
-            <Tabs defaultValue="design" className="h-full flex flex-col">
+            <Tabs
+              value={activeTab}
+              onValueChange={setActiveTab}
+              className="h-full flex flex-col"
+            >
               <div className="flex items-center justify-between mb-2">
                 <TabsList className="bg-slate-900/50 border border-slate-800">
                   <TabsTrigger
@@ -1401,14 +1435,14 @@ export default function Home() {
                   >
                     Design
                   </TabsTrigger>
-                  {/* {!isFrontendOnly(architecture) && (
+                  {hasCodeServices && (
                     <TabsTrigger
                       value="code"
                       className="data-[state=active]:bg-blue-600 data-[state=active]:text-white"
                     >
                       Code
                     </TabsTrigger>
-                  )} */}
+                  )}
                   <TabsTrigger
                     value="simulation"
                     className="data-[state=active]:bg-blue-600 data-[state=active]:text-white"
@@ -1416,12 +1450,27 @@ export default function Home() {
                     Simulation & Cost
                   </TabsTrigger>
                 </TabsList>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={handleExportSpecPack}
+                  disabled={!architecture?.services?.length || isExportingSpec}
+                  className="group border-slate-700 bg-slate-900/50 text-slate-200 hover:border-blue-500/50 hover:bg-blue-500/10 hover:text-blue-300"
+                  title="Download a spec pack (AGENTS.md, docs, OpenAPI per service) for coding agents"
+                >
+                  {isExportingSpec ? (
+                    <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                  ) : (
+                    <Package className="w-4 h-4 mr-2 transition-transform group-hover:-translate-y-0.5" />
+                  )}
+                  Spec pack
+                </Button>
               </div>
 
               <div className="flex-1 min-h-0 overflow-hidden">
                 <TabsContent value="design" className="h-full mt-0">
                   <Card className="border-slate-800/50 bg-slate-900/30 backdrop-blur-xl shadow-2xl h-full relative">
-                    <CardContent className="h-[calc(100vh-8rem)] px-0 pb-0 pt-0">
+                    <CardContent className="h-full px-0 pb-0 pt-0">
                       <div className="flex h-full flex-col">
                         <div className="flex-1 overflow-hidden rounded-2xl border border-slate-800/60 bg-slate-950/60">
                           <ErrorBoundary
@@ -1431,36 +1480,30 @@ export default function Home() {
                           >
                             <DiagramEditorWrapper
                               architecture={architecture}
-                              componentLibrary={componentLibrary}
                               onSave={handleWhiteboardSave}
                               onSimulate={handleSimulate}
                               onGenerateCode={handleGenerateCode}
                               onExport={handleExport}
                               isSimulating={isSimulating}
                               isGeneratingCode={isGeneratingCode}
+                              simulation={scalabilityMetrics}
+                              focusRequest={focusRequest}
                             />
                           </ErrorBoundary>
                         </div>
                       </div>
                     </CardContent>
-                    {isLoadingCodeTemplates && (
-                      <div className="absolute inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-slate-950/50 backdrop-blur-sm border border-slate-800/50 rounded-lg">
-                        <Loader2 className="w-6 h-6 animate-spin text-blue-400" />
-                        <div className="text-sm text-slate-300">
-                          Loading saved code templates...
-                        </div>
-                      </div>
-                    )}
+                    {/* Saved code loads in the background; only the Code tab waits for it. */}
                   </Card>
                 </TabsContent>
 
-                {/* {!isFrontendOnly(architecture) && (
+                {hasCodeServices && (
                   <TabsContent
                     value="code"
                     className="h-full mt-0 overflow-hidden"
                   >
-                    <Card className="border-slate-800/50 bg-slate-900/30 backdrop-blur-xl shadow-2xl h-full relative">
-                      <CardHeader>
+                    <Card className="border-slate-800/50 bg-slate-900/30 backdrop-blur-xl shadow-2xl h-full relative flex flex-col overflow-hidden">
+                      <CardHeader className="shrink-0">
                         <div className="flex items-start justify-between gap-4">
                           <div>
                             <CardTitle className="text-slate-100 flex items-center gap-2">
@@ -1529,11 +1572,19 @@ export default function Home() {
                           </div>
                         </div>
                       </CardHeader>
-                      <CardContent className="h-[calc(100vh-14rem)] overflow-y-auto custom-scrollbar">
+                      <CardContent className="flex-1 min-h-0 overflow-y-auto custom-scrollbar">
+                        {isGeneratingCode && codeProgress && (
+                          <div className="mb-6">
+                            <CodeGenProgress progress={codeProgress} />
+                          </div>
+                        )}
                         {codeTemplates.length > 0 ? (
                           <div className="space-y-8">
                             {codeTemplates.map((template, idx) => (
-                              <div key={idx} className="space-y-4">
+                              <div
+                                key={template.service_name}
+                                className="space-y-4 animate-in fade-in slide-in-from-bottom-2 duration-500"
+                              >
                                 <button
                                   type="button"
                                   onClick={() =>
@@ -1630,7 +1681,7 @@ export default function Home() {
                               </div>
                             ))}
                           </div>
-                        ) : (
+                        ) : isGeneratingCode ? null : (
                           <div className="flex flex-col items-center justify-center h-full text-slate-500">
                             <Code className="w-12 h-12 mb-4 opacity-50" />
                             <p>No code generated yet.</p>
@@ -1668,7 +1719,7 @@ export default function Home() {
                       )}
                     </Card>
                   </TabsContent>
-                )} */}
+                )}
 
                 <TabsContent
                   value="simulation"
@@ -1762,12 +1813,16 @@ export default function Home() {
                             </div>
                           </CardHeader>
                           <CardContent>
-                            {scalabilityMetrics ? (
+                            {scalabilityMetrics?.note ? (
+                              <p className="text-sm text-slate-400">
+                                {scalabilityMetrics.note}
+                              </p>
+                            ) : scalabilityMetrics ? (
                               <div className="space-y-4">
                                 <div className="grid grid-cols-2 gap-4">
                                   <div>
                                     <p className="text-xs text-slate-500">
-                                      Max RPS
+                                      Max sustainable RPS
                                     </p>
                                     <p className="text-xl font-bold text-blue-400">
                                       {scalabilityMetrics.max_rps.toLocaleString()}
@@ -1775,30 +1830,87 @@ export default function Home() {
                                   </div>
                                   <div>
                                     <p className="text-xs text-slate-500">
-                                      Avg Latency
+                                      Latency at{" "}
+                                      {scalabilityMetrics.target_rps?.toLocaleString()}{" "}
+                                      RPS (avg / p95 / p99)
                                     </p>
                                     <p className="text-xl font-bold text-blue-400">
-                                      {scalabilityMetrics.avg_latency_ms}ms
+                                      {scalabilityMetrics.avg_latency_ms}
+                                      <span className="text-sm text-slate-400">
+                                        {" "}
+                                        / {scalabilityMetrics.p95_latency_ms} /{" "}
+                                        {scalabilityMetrics.p99_latency_ms} ms
+                                      </span>
                                     </p>
                                   </div>
                                 </div>
+                                {typeof scalabilityMetrics.success_rate ===
+                                  "number" &&
+                                  scalabilityMetrics.success_rate < 1 && (
+                                    <p className="text-xs text-red-300">
+                                      Only{" "}
+                                      {Math.round(
+                                        scalabilityMetrics.success_rate * 100
+                                      )}
+                                      % of requests succeed at this load.
+                                    </p>
+                                  )}
+                                {scalabilityMetrics.bottleneck && (
+                                  <div className="rounded-md border border-red-500/30 bg-red-500/10 p-3">
+                                    <p className="text-sm font-semibold text-red-300">
+                                      Bottleneck:{" "}
+                                      {scalabilityMetrics.bottleneck.name}
+                                    </p>
+                                    <p className="mt-1 text-xs text-slate-300">
+                                      {scalabilityMetrics.bottleneck.suggestion}
+                                    </p>
+                                  </div>
+                                )}
                               </div>
                             ) : (
-                              <div className="text-center py-8 text-slate-500">
-                                <p>Run simulation to see metrics.</p>
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  onClick={handleSimulate}
-                                  disabled={!architecture || isSimulating}
-                                  className="mt-4 border-slate-700 hover:bg-slate-800 hover:text-slate-200"
-                                >
-                                  {isSimulating
-                                    ? "Simulating..."
-                                    : "Run Simulation"}
-                                </Button>
-                              </div>
+                              <p className="text-center py-4 text-sm text-slate-500">
+                                Run a simulation to find where this design
+                                saturates first.
+                              </p>
                             )}
+                            <div className="mt-4 flex items-end gap-2">
+                              <div className="flex-1">
+                                <label
+                                  htmlFor="sim-target-rps"
+                                  className="text-xs text-slate-500"
+                                >
+                                  Target RPS (optional)
+                                </label>
+                                <Input
+                                  id="sim-target-rps"
+                                  type="number"
+                                  min={1}
+                                  inputMode="numeric"
+                                  placeholder="60% of max"
+                                  value={simTargetRps}
+                                  onChange={(e) =>
+                                    setSimTargetRps(e.target.value)
+                                  }
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter") handleSimulate();
+                                  }}
+                                  className="mt-1 h-8 border-slate-700 bg-slate-900 text-slate-200"
+                                />
+                              </div>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => handleSimulate()}
+                                disabled={!architecture || isSimulating}
+                                className="border-slate-700 hover:bg-slate-800 hover:text-slate-200"
+                              >
+                                {isSimulating
+                                  ? "Simulating..."
+                                  : scalabilityMetrics
+                                  ? "Re-run"
+                                  : "Run Simulation"}
+                              </Button>
+                            </div>
                           </CardContent>
                         </Card>
                       </div>
@@ -1834,6 +1946,106 @@ export default function Home() {
                           </div>
                         </CardContent>
                       </Card>
+
+                      {/* Per-component load */}
+                      {!!scalabilityMetrics?.nodes?.length && (
+                        <Card className="border-slate-800/50 bg-slate-950/50">
+                          <CardHeader>
+                            <CardTitle className="text-base text-slate-200">
+                              Component Load at{" "}
+                              {scalabilityMetrics.target_rps?.toLocaleString()}{" "}
+                              RPS
+                            </CardTitle>
+                          </CardHeader>
+                          <CardContent className="space-y-3">
+                            <div className="overflow-x-auto">
+                              <table className="w-full text-sm">
+                                <thead>
+                                  <tr className="text-left text-xs text-slate-500">
+                                    <th className="pb-2 font-medium">Component</th>
+                                    <th className="pb-2 font-medium">Capacity</th>
+                                    <th className="pb-2 font-medium">Load</th>
+                                    <th className="pb-2 font-medium w-1/4">
+                                      Utilization
+                                    </th>
+                                    <th className="pb-2 font-medium text-right">
+                                      Time
+                                    </th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-800/60">
+                                  {scalabilityMetrics.nodes.map((n) => (
+                                    <tr key={n.id} className="text-slate-300">
+                                      <td className="py-2 pr-3">
+                                        <div className="font-medium text-slate-200">
+                                          {n.name}
+                                          {scalabilityMetrics.bottleneck?.id ===
+                                            n.id && (
+                                            <span className="ml-2 rounded bg-red-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-red-300">
+                                              BOTTLENECK
+                                            </span>
+                                          )}
+                                          {!n.on_request_path && (
+                                            <span className="ml-2 rounded bg-slate-700/60 px-1.5 py-0.5 text-[10px] text-slate-300">
+                                              async
+                                            </span>
+                                          )}
+                                        </div>
+                                        <div className="text-xs text-slate-500">
+                                          {n.instances} × {n.model}
+                                        </div>
+                                      </td>
+                                      <td className="py-2 pr-3 tabular-nums">
+                                        {n.capacity_rps.toLocaleString()}/s
+                                      </td>
+                                      <td className="py-2 pr-3 tabular-nums">
+                                        {n.load_rps.toLocaleString()}/s
+                                      </td>
+                                      <td className="py-2 pr-3">
+                                        <div className="flex items-center gap-2">
+                                          <div className="h-2 flex-1 rounded-full bg-slate-800">
+                                            <div
+                                              className={`h-2 rounded-full ${
+                                                LOAD_BAR_COLORS[n.status]
+                                              }`}
+                                              style={{
+                                                width: `${Math.min(
+                                                  100,
+                                                  n.utilization * 100
+                                                )}%`,
+                                              }}
+                                            />
+                                          </div>
+                                          <span className="w-12 text-right text-xs tabular-nums">
+                                            {Math.round(n.utilization * 100)}%
+                                          </span>
+                                        </div>
+                                      </td>
+                                      <td className="py-2 text-right tabular-nums">
+                                        {n.latency_ms >= 5000
+                                          ? "timeout"
+                                          : `${n.latency_ms} ms`}
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                            {!!scalabilityMetrics.assumptions?.length && (
+                              <details className="text-xs text-slate-500">
+                                <summary className="cursor-pointer text-slate-400">
+                                  Model assumptions
+                                </summary>
+                                <ul className="mt-2 list-disc space-y-1 pl-5">
+                                  {scalabilityMetrics.assumptions.map((a) => (
+                                    <li key={a}>{a}</li>
+                                  ))}
+                                </ul>
+                              </details>
+                            )}
+                          </CardContent>
+                        </Card>
+                      )}
                     </CardContent>
                     {isLoadingCodeTemplates && (
                       <div className="absolute inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-slate-950/50 backdrop-blur-sm border border-slate-800/50 rounded-lg">

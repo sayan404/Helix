@@ -36,6 +36,20 @@
       "when": 1767032693311,
       "tag": "0004_furry_tarot",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796727023884,
+      "tag": "0005_architecture_docs",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796730828179,
+      "tag": "0006_optimization_usage",
+      "breakpoints": true
     }
   ]
 }

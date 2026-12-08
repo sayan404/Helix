@@ -1,10 +1,100 @@
-import { GoogleGenAI } from "@google/genai";
+import {
+  FunctionCallingConfigMode,
+  GoogleGenAI,
+  type Content,
+  type ContentListUnion,
+  type FunctionCall,
+  type FunctionDeclaration,
+  type GenerateContentConfig,
+  type GenerateContentResponse,
+} from "@google/genai";
 import { ArchitectureBlueprint } from "@/lib/types";
+import {
+  ARCHITECTURE_JSON_SCHEMA,
+  CODE_FILES_JSON_SCHEMA,
+  CodeFilesSchema,
+  PROMPT_ANALYSIS_JSON_SCHEMA,
+  PromptAnalysisSchema,
+  carryOverReplicas,
+  ROLE_PROMPT_HINT,
+  withoutLogos,
+  checkArchitectureText,
+  parseModelJson,
+  sanitizeArchitecture,
+  type ArchitectureOutput,
+  type PromptAnalysis,
+} from "@/lib/ai/architecture-schema";
+import {
+  claudeCall,
+  claudeToolTurn,
+  isClaudeModel,
+  type ClaudeEffort,
+} from "@/lib/ai/anthropic-client";
 
-// The client gets the API key from the environment variable `GEMINI_API_KEY`.
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-});
+// Created on first use (reads GEMINI_API_KEY), so Claude-only setups need no
+// Gemini key.
+let gemini: GoogleGenAI | null = null;
+function geminiClient(): GoogleGenAI {
+  gemini ??= new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+  return gemini;
+}
+
+// Provider: AI_PROVIDER=anthropic (or "claude") switches the default models
+// to Claude. Any call can still name a model from either provider: model ids
+// starting with "claude-" go to Anthropic, everything else to Gemini.
+export const AI_PROVIDER: "gemini" | "anthropic" = /^(anthropic|claude)$/i.test(
+  process.env.AI_PROVIDER || ""
+)
+  ? "anthropic"
+  : "gemini";
+
+// Model routing: a cheap model for light tasks, a stronger one for design.
+// Override per deployment without a code change.
+const MODELS =
+  AI_PROVIDER === "anthropic"
+    ? {
+        fast: process.env.ANTHROPIC_MODEL_FAST || "claude-haiku-5-5",
+        smart: process.env.ANTHROPIC_MODEL_SMART || "claude-sonnet-5-5",
+        code:
+          process.env.ANTHROPIC_MODEL_CODE ||
+          process.env.ANTHROPIC_MODEL_FAST ||
+          "claude-haiku-5-5",
+      }
+    : {
+        fast: process.env.GEMINI_MODEL_FAST || "gemini-3.5-flash-lite",
+        smart: process.env.GEMINI_MODEL_SMART || "gemini-3.6-flash",
+        code:
+          process.env.GEMINI_MODEL_CODE ||
+          process.env.GEMINI_MODEL_FAST ||
+          "gemini-3.5-flash-lite",
+      };
+
+/** The models in use (for logs and evals). */
+export const AI_MODELS: Readonly<typeof MODELS> = MODELS;
+
+// Claude effort: light tasks run at "low"; design, review and the optimizer at
+// ANTHROPIC_EFFORT (default "medium").
+const CLAUDE_EFFORT: ClaudeEffort = (
+  ["low", "medium", "high", "xhigh", "max"] as const
+).includes(process.env.ANTHROPIC_EFFORT as ClaudeEffort)
+  ? (process.env.ANTHROPIC_EFFORT as ClaudeEffort)
+  : "medium";
+function claudeEffortFor(model: string): ClaudeEffort {
+  return model === MODELS.fast || model === MODELS.code ? "low" : CLAUDE_EFFORT;
+}
+
+// How many times the model may be asked to fix its own invalid output.
+const MAX_REPAIR_ATTEMPTS = Math.max(
+  0,
+  Number(process.env.AI_MAX_REPAIR_ATTEMPTS ?? 1) || 0
+);
+
+/**
+ * Output cap for one service's code. Includes the model's thinking (Claude
+ * Haiku 5.5 always thinks, often ~8K tokens here), so it is roughly 2x the
+ * code itself; a runaway answer still fails in about a minute.
+ */
+const CODE_MAX_OUTPUT_TOKENS = 28000;
 
 class AIServiceUnavailableError extends Error {
   status = 503 as const;
@@ -54,9 +144,19 @@ export interface TokenUsage {
   totalTokens: number;
 }
 
+export interface ArchitectureValidation {
+  /** Design smells found in the final architecture (not blocking). */
+  warnings: string[];
+  /** How many times the model was asked to repair its output. */
+  repairAttempts: number;
+  /** Problems the model failed to repair that were fixed by dropping edges. */
+  autoFixed: string[];
+}
+
 export interface ArchitectureGenerationResult {
-  architecture: any;
+  architecture: ArchitectureOutput;
   tokenUsage: TokenUsage;
+  validation: ArchitectureValidation;
 }
 
 // Estimate token usage (rough approximation: 1 token ≈ 4 characters)
@@ -64,10 +164,165 @@ function estimateTokens(text: string): number {
   return Math.ceil(text.length / 4);
 }
 
+function emptyUsage(): TokenUsage {
+  return { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+}
+
+function addUsage(into: TokenUsage, add: TokenUsage): TokenUsage {
+  into.inputTokens += add.inputTokens;
+  into.outputTokens += add.outputTokens;
+  into.totalTokens += add.totalTokens;
+  return into;
+}
+
+interface ModelCallResult {
+  text: string;
+  usage: TokenUsage;
+  /** Gemini's raw response (absent for Claude models). */
+  response?: GenerateContentResponse;
+}
+
+/** Gemini-shaped contents (a prompt string or text-only turns) to Claude messages. */
+function toClaudeTextMessages(contents: ContentListUnion) {
+  if (typeof contents === "string") {
+    return [{ role: "user" as const, content: contents }];
+  }
+  const list = (Array.isArray(contents) ? contents : [contents]) as Content[];
+  return list.map((c) => ({
+    role: c.role === "model" ? ("assistant" as const) : ("user" as const),
+    content: (c.parts || []).map((p) => p.text || "").join(""),
+  }));
+}
+
+/**
+ * One generateContent call with backoff on transient overloads, JSON mode when
+ * a schema is given, and token accounting that includes thinking tokens
+ * (billed as output but reported separately from candidatesTokenCount).
+ */
+async function callModel(opts: {
+  model: string;
+  contents: ContentListUnion;
+  jsonSchema?: unknown;
+  config?: GenerateContentConfig;
+}): Promise<ModelCallResult> {
+  if (isClaudeModel(opts.model)) {
+    const system = opts.config?.systemInstruction;
+    const res = await claudeCall({
+      model: opts.model,
+      messages: toClaudeTextMessages(opts.contents),
+      system: typeof system === "string" ? system : undefined,
+      jsonSchema: opts.jsonSchema,
+      effort: claudeEffortFor(opts.model),
+      maxTokens: opts.config?.maxOutputTokens,
+    });
+    return { text: res.text, usage: res.usage };
+  }
+
+  // Overloads (503) usually clear within seconds; give them ~10s in total.
+  const maxAttempts = 4;
+
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const response = await geminiClient().models.generateContent({
+        model: opts.model,
+        contents: opts.contents,
+        config: opts.jsonSchema
+          ? {
+              ...opts.config,
+              responseMimeType: "application/json",
+              responseJsonSchema: opts.jsonSchema,
+            }
+          : opts.config,
+      });
+
+      // Read text parts directly: the .text getter warns on tool-call parts.
+      const text =
+        response.candidates?.[0]?.content?.parts
+          ?.map((p) => p.text || "")
+          .join("") ?? "";
+      const meta = response.usageMetadata;
+      let usage: TokenUsage;
+      if (meta) {
+        const inputTokens = meta.promptTokenCount || 0;
+        const outputTokens =
+          (meta.candidatesTokenCount || 0) + (meta.thoughtsTokenCount || 0);
+        usage = {
+          inputTokens,
+          outputTokens,
+          totalTokens: inputTokens + outputTokens,
+        };
+      } else {
+        const inputTokens = estimateTokens(
+          typeof opts.contents === "string"
+            ? opts.contents
+            : JSON.stringify(opts.contents)
+        );
+        const outputTokens = estimateTokens(text);
+        usage = {
+          inputTokens,
+          outputTokens,
+          totalTokens: inputTokens + outputTokens,
+        };
+      }
+      return { text, usage, response };
+    } catch (e) {
+      if (!isModelOverloaded(e) || attempt >= maxAttempts) throw e;
+      // Exponential backoff with jitter: ~1.5s, 3s, 6s.
+      const base = 1500 * Math.pow(2, attempt - 1);
+      await sleep(base + Math.floor(Math.random() * 500));
+    }
+  }
+}
+
+function toServiceError(error: unknown, fallbackMessage: string): Error {
+  if (error instanceof AIServiceUnavailableError) return error;
+  if (extractHttpStatus(error) === 404) {
+    // Usually a retired or misspelled model id: make the fix obvious in logs.
+    console.error(
+      `[AI] Model not found or retired (${MODELS.fast} / ${MODELS.smart} / ${MODELS.code}). ` +
+        `Update the ${AI_PROVIDER === "anthropic" ? "ANTHROPIC" : "GEMINI"}_MODEL_FAST / _SMART / _CODE settings to a model your key can use.`
+    );
+  }
+  if (isModelOverloaded(error)) {
+    return new AIServiceUnavailableError(
+      "The AI model is overloaded. Please try again in a moment.",
+      5
+    );
+  }
+  // Keep the underlying error for logs/evals; routes only expose the message.
+  return new Error(fallbackMessage, { cause: error });
+}
+
+const DEFAULT_ANALYSIS = (prompt: string): PromptAnalysis =>
+  PromptAnalysisSchema.parse({
+    component_type: "both",
+    rationale: "Default: assuming both frontend and backend needed",
+    enhanced_description: prompt,
+    architecture_pattern: "microservices",
+    pattern_rationale: "Default pattern",
+    communication_patterns: ["REST API"],
+    scalability_approach: "Horizontal scaling",
+    sustainability_considerations: "Standard practices",
+    vendor_lock_in_mitigation: "Open-source technologies",
+  });
+
+function buildRepairPrompt(problems: string[]): string {
+  return `Your previous response has problems that MUST be fixed:
+${problems.map((p) => `- ${p}`).join("\n")}
+
+Return the COMPLETE corrected architecture JSON using the same schema.
+Keep every part that was already correct unchanged; only fix the problems listed above.
+Every connection "source" and "target" must be the "id" of a component in "services".`;
+}
+
 export async function generateArchitecture(
   prompt: string,
-  existingArchitecture?: ArchitectureBlueprint
+  existingArchitecture?: ArchitectureBlueprint,
+  /** Per-call model override (used by the eval harness to compare models). */
+  options: { fastModel?: string; smartModel?: string } = {}
 ): Promise<ArchitectureGenerationResult> {
+  const fastModel = options.fastModel || MODELS.fast;
+  const smartModel = options.smartModel || MODELS.smart;
   // Step 1: Analyze the user prompt and determine what components are needed
   const analysisPrompt = `You are a senior system architect. Analyze the following user prompt and determine what type of architecture is needed.
 
@@ -104,39 +359,33 @@ Output a JSON object with this structure:
 
 Output ONLY valid JSON, no markdown, no code fences.`;
 
-  let enhancedDescription: any = {};
+  const usage = emptyUsage();
+  let enhancedDescription: PromptAnalysis;
 
   try {
-    const analysisResponse = await ai.models.generateContent({
-      model: "gemini-2.5-flash-lite",
+    const analysis = await callModel({
+      model: fastModel,
       contents: analysisPrompt,
+      jsonSchema: PROMPT_ANALYSIS_JSON_SCHEMA,
     });
-
-    let analysisText = analysisResponse.text?.trim() || "";
-    if (analysisText.startsWith("```json")) {
-      analysisText = analysisText
-        .replace(/```json\n?/g, "")
-        .replace(/```\n?/g, "");
-    } else if (analysisText.startsWith("```")) {
-      analysisText = analysisText.replace(/```\n?/g, "");
+    // Count these tokens: they were previously dropped from the user's quota.
+    addUsage(usage, analysis.usage);
+    enhancedDescription = PromptAnalysisSchema.parse(
+      parseModelJson(analysis.text)
+    );
+    if (!enhancedDescription.enhanced_description) {
+      enhancedDescription.enhanced_description = prompt;
     }
-
-    enhancedDescription = JSON.parse(analysisText);
   } catch (error) {
-    console.error("Error analyzing prompt, using original:", error);
-    enhancedDescription = {
-      component_type: "both",
-      rationale: "Default: assuming both frontend and backend needed",
-      enhanced_description: prompt,
-      architecture_pattern: "microservices",
-      pattern_rationale: "Default pattern",
-      frontend_requirements: [],
-      backend_requirements: [],
-      communication_patterns: ["REST API"],
-      scalability_approach: "Horizontal scaling",
-      sustainability_considerations: "Standard practices",
-      vendor_lock_in_mitigation: "Open-source technologies",
-    };
+    // Analysis is an optional enrichment step: degrade quietly and keep going.
+    if (isModelOverloaded(error)) {
+      console.warn(
+        `[AI] Prompt analysis skipped: ${MODELS.fast} is overloaded (503). Using the original prompt.`
+      );
+    } else {
+      console.error("Error analyzing prompt, using original:", error);
+    }
+    enhancedDescription = DEFAULT_ANALYSIS(prompt);
   }
 
   const componentType = enhancedDescription.component_type || "both";
@@ -328,14 +577,15 @@ IMPORTANT: You are iterating on an existing architecture. The user wants to modi
 Here is the current architecture:
 
 Current Architecture:
-${JSON.stringify(existingArchitecture, null, 2)}
+${JSON.stringify(withoutLogos(existingArchitecture), null, 2)}
 
 Your task is to:
 - Understand the existing architecture
 - Apply the user's new request as modifications/enhancements to the existing design
 - Preserve relevant parts of the existing architecture that should remain unchanged
 - Update or add services, connections, and patterns as requested
-- Maintain consistency with the existing design where appropriate`;
+- Maintain consistency with the existing design where appropriate
+- Keep each existing component's "id" and its "replicas" value (if set) unless the request is about changing that component's scale`;
   }
 
   systemPrompt += `
@@ -347,8 +597,8 @@ The JSON output MUST match this schema exactly:
     {
       "id": "unique-id-lowercase-hyphenated",
       "name": "Component Name",
-      "type": "service|database|cache|queue|gateway|cdn|load-balancer|frontend|mobile|desktop",
-      "technology": "Technology Choice (e.g., React, Node.js, Redis, PostgreSQL, Kafka)",
+      "type": "${ROLE_PROMPT_HINT}",
+      "technology": "Any concrete technology, product or stack that fits best (e.g., React, Bun + Hono, Supabase, Temporal, ClickHouse, Stripe)",
       "description": "Plain-language explanation of the component role"
     }
   ],
@@ -440,6 +690,7 @@ ${
    - Describe the complete flow with all edge cases and error scenarios
 - The product_description should be comprehensive and explain what the system does, its value proposition, and key features
 - The workflow_documentation should include all major user flows and system interactions with DETAILED step-by-step descriptions
+- A service may carry an optional integer "replicas" (instance count). Omit it on new components unless the user asks for a specific scale; when iterating, keep any value the current architecture has.
 - CRITICAL: All descriptions must be DETAILED and COMPREHENSIVE to enable smooth code generation. Include enough context, business logic, validation rules, error handling, and technical specifications for an AI agent to generate production-ready code.
 ${
   componentType === "frontend-only"
@@ -452,50 +703,150 @@ ${
 Return ONLY the JSON.`;
 
   try {
-    const response = await ai.models.generateContent({
-      model: "gemini-2.5-flash",
-      contents: systemPrompt,
-    });
+    // Generate → validate (schema + graph) → ask the model to repair → repeat.
+    let contents: ContentListUnion = systemPrompt;
+    let repairAttempts = 0;
+    let check: ReturnType<typeof checkArchitectureText>;
 
-    const text = response.text;
+    for (;;) {
+      const res = await callModel({
+        model: smartModel,
+        contents,
+        jsonSchema: ARCHITECTURE_JSON_SCHEMA,
+      });
+      addUsage(usage, res.usage);
+      check = checkArchitectureText(res.text);
 
-    // Clean the response
-    let jsonText = text?.trim() || "";
-    if (jsonText.startsWith("```json")) {
-      jsonText = jsonText.replace(/```json\n?/g, "").replace(/```\n?/g, "");
-    } else if (jsonText.startsWith("```")) {
-      jsonText = jsonText.replace(/```\n?/g, "");
+      if (check.ok || repairAttempts >= MAX_REPAIR_ATTEMPTS) break;
+
+      repairAttempts++;
+      console.warn(
+        `[AI] Architecture invalid, repair attempt ${repairAttempts}:`,
+        check.problems
+      );
+      contents = [
+        { role: "user", parts: [{ text: systemPrompt }] },
+        { role: "model", parts: [{ text: res.text }] },
+        { role: "user", parts: [{ text: buildRepairPrompt(check.problems) }] },
+      ];
     }
 
-    const architecture = JSON.parse(jsonText);
+    if (check.ok) {
+      return {
+        architecture: carryOverReplicas(check.data, existingArchitecture),
+        tokenUsage: usage,
+        validation: {
+          warnings: check.report.warnings,
+          repairAttempts,
+          autoFixed: [],
+        },
+      };
+    }
 
-    // Extract token usage from response if available, otherwise estimate
-    let inputTokens = 0;
-    let outputTokens = 0;
+    // Schema-valid but the graph is still broken: drop the bad edges rather
+    // than failing the whole request (and wasting the user's tokens).
+    if (check.data) {
+      return {
+        architecture: carryOverReplicas(sanitizeArchitecture(check.data), existingArchitecture),
+        tokenUsage: usage,
+        validation: {
+          warnings: check.report?.warnings ?? [],
+          repairAttempts,
+          autoFixed: check.problems,
+        },
+      };
+    }
 
-    // Try to get usage metadata from response
-    if ((response as any).usageMetadata) {
-      inputTokens = (response as any).usageMetadata.promptTokenCount || 0;
-      outputTokens = (response as any).usageMetadata.candidatesTokenCount || 0;
+    console.error("[AI] Architecture output unusable:", check.problems);
+    throw new Error("Model returned an invalid architecture");
+  } catch (error) {
+    if (extractHttpStatus(error) === 429) {
+      // Quota/rate limit: the stack trace adds nothing, the message is enough.
+      console.warn(`[AI] Rate limit or quota exceeded (429) for ${smartModel}.`);
     } else {
-      // Estimate tokens if metadata not available
-      inputTokens = estimateTokens(systemPrompt);
-      outputTokens = estimateTokens(jsonText);
+      console.error("Error generating architecture:", error);
     }
+    throw toServiceError(error, "Failed to generate architecture");
+  }
+}
 
-    const totalTokens = inputTokens + outputTokens;
+/**
+ * Run a prompt in JSON mode against a schema and return the parsed value.
+ * Used for auxiliary tasks such as LLM-as-judge scoring in evals.
+ */
+export async function generateJson(opts: {
+  prompt: string;
+  jsonSchema: unknown;
+  model?: string;
+}): Promise<{ value: unknown; tokenUsage: TokenUsage }> {
+  const res = await callModel({
+    model: opts.model || MODELS.smart,
+    contents: opts.prompt,
+    jsonSchema: opts.jsonSchema,
+  });
+  return { value: parseModelJson(res.text), tokenUsage: res.usage };
+}
 
-    return {
-      architecture,
-      tokenUsage: {
-        inputTokens,
-        outputTokens,
-        totalTokens,
+export interface ToolTurn {
+  /** The model's turn, to append to history verbatim (keeps thought signatures). */
+  content: Content;
+  calls: FunctionCall[];
+  text: string;
+  usage: TokenUsage;
+}
+
+/**
+ * One turn of a tool-using conversation. With `forceToolCall` the model must
+ * call one of the declared functions (FunctionCallingConfigMode.ANY).
+ */
+export async function generateWithTools(opts: {
+  contents: Content[];
+  functionDeclarations: FunctionDeclaration[];
+  systemInstruction?: string;
+  model?: string;
+  forceToolCall?: boolean;
+}): Promise<ToolTurn> {
+  const model = opts.model || MODELS.smart;
+  try {
+    if (isClaudeModel(model)) {
+      const turn = await claudeToolTurn({
+        model,
+        contents: opts.contents,
+        tools: opts.functionDeclarations,
+        system: opts.systemInstruction,
+        effort: CLAUDE_EFFORT,
+      });
+      return {
+        content: turn.content as Content,
+        calls: turn.calls,
+        text: turn.text,
+        usage: turn.usage,
+      };
+    }
+    const res = await callModel({
+      model,
+      contents: opts.contents,
+      config: {
+        systemInstruction: opts.systemInstruction,
+        tools: [{ functionDeclarations: opts.functionDeclarations }],
+        toolConfig: opts.forceToolCall
+          ? { functionCallingConfig: { mode: FunctionCallingConfigMode.ANY } }
+          : undefined,
       },
+    });
+    const content = res.response?.candidates?.[0]?.content || {
+      role: "model",
+      parts: [{ text: res.text }],
+    };
+    return {
+      content: { ...content, role: "model" },
+      calls: res.response?.functionCalls || [],
+      text: res.text,
+      usage: res.usage,
     };
   } catch (error) {
-    console.error("Error generating architecture:", error);
-    throw new Error("Failed to generate architecture");
+    console.error("Error in tool-calling turn:", error);
+    throw toServiceError(error, "AI tool call failed");
   }
 }
 
@@ -654,7 +1005,9 @@ function inferCodeStack(technology?: string): CodeStack {
 export async function generateServiceCode(
   serviceName: string,
   serviceType: string,
-  technology?: string
+  technology?: string,
+  /** Rendered design context (endpoints, dependencies, workflows). */
+  designContext?: string
 ): Promise<CodeGenerationResult> {
   const stack = inferCodeStack(technology);
   const serviceSlug = slugifyServiceName(serviceName);
@@ -668,14 +1021,49 @@ export async function generateServiceCode(
     )
     .join("\n  - ");
 
-  const prompt = `You are a senior backend engineer.
-Generate production-ready *boilerplate* code for ONE microservice.
+  const hasContext = Boolean(designContext?.trim());
+
+  const contextBlock = hasContext
+    ? `
+Design context (from the system architecture; the code MUST reflect it):
+${designContext!.trim()}
+`
+    : "";
+
+  const contextRequirements = hasContext
+    ? `9) Implement EVERY endpoint listed in the design context as a real route with the given method and path:
+   - Validate the request as described (idiomatic for the stack, e.g. zod / pydantic / bean validation).
+   - Return the described response shape and status codes, with proper error responses.
+   - Where business logic needs details not given, write a compiling placeholder with a TODO comment.
+10) For EVERY dependency in the design context, add a client/connection module configured from the named
+    env var (fail fast at startup if a required env var is missing) and use it from the relevant routes.
+11) Add a ".env.example" listing PORT and every env var the service reads, with placeholder values.
+12) You MAY add files beyond those listed below (e.g. one route module per resource, a config module,
+    dependency clients), up to 12 files total, in the conventional layout for the stack.
+`
+    : "";
+
+  // Starter code, not a finished product: an unbounded request makes models
+  // write until they hit the output limit, and the whole service is lost.
+  const sizeBudget = (compact: boolean) =>
+    compact
+      ? `SIZE LIMIT (strict): your previous answer was too long and was cut off. Generate at most 8 files,
+each under 60 lines. Route handlers: validate input, return the documented shape, and leave business
+logic as a TODO. No tests, no comments beyond one line per function.`
+      : `SIZE LIMIT: this is runnable starter code, not a finished product. Keep each file under ~100 lines
+and the whole answer under ~700 lines (it must fit in one response). Route handlers validate input and return the documented shape;
+put deeper business logic behind a clearly marked TODO. No tests.`;
+
+  const buildPrompt = (compact: boolean) => `You are a senior backend engineer.
+Generate runnable *boilerplate* code for ONE microservice.
+
+${sizeBudget(compact)}
 
 Service details:
 - Service Name: ${serviceName}
 - Type: ${serviceType}
 - Technology (requested by architecture): ${technology || "(not specified)"}
-
+${contextBlock}
 Target stack (infer from Technology; MUST follow it):
 - Language: ${stack.language}
 - Framework: ${stack.framework}
@@ -696,86 +1084,70 @@ Hard requirements:
    - Prefer FastAPI unless Flask/Django is explicitly mentioned.
    - Provide requirements.txt.
 8) Output MUST be only valid JSON (no markdown fences, no commentary).
-
-Generate the following files (use these exact paths as keys in the JSON):
+${contextRequirements}
+Generate the following files (use these exact paths as the "path" values):
   - ${fileList}
 
 Output JSON format:
 {
-  "files": {
-    "path/to/file": "file content",
-    "...": "..."
-  }
+  "files": [
+    { "path": "path/to/file", "content": "file content" }
+  ]
 }`;
 
+  const usage = emptyUsage();
   try {
-    const maxAttempts = 3;
-    let lastErr: unknown;
-    let response: any;
-
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    // Regenerate once if the output is malformed or was cut off at the
+    // output limit (truncated JSON); the retry asks for a smaller service.
+    let compact = false;
+    for (let attempt = 0; ; attempt++) {
+      let text: string | null = null;
       try {
-        response = await ai.models.generateContent({
-          model: "gemini-2.5-flash-lite",
-          contents: prompt,
+        const res = await callModel({
+          model: MODELS.code,
+          contents: buildPrompt(compact),
+          jsonSchema: CODE_FILES_JSON_SCHEMA,
+          // Cap the output so a runaway answer fails in ~1 minute, not 3.
+          config: { maxOutputTokens: CODE_MAX_OUTPUT_TOKENS },
         });
-        lastErr = null;
-        break;
-      } catch (e) {
-        lastErr = e;
-        if (!isModelOverloaded(e) || attempt === maxAttempts) {
-          throw e;
-        }
-
-        // Exponential backoff with small jitter for transient overloads.
-        const base = 800 * Math.pow(2, attempt - 1); // 800ms, 1600ms, 3200ms
-        const jitter = Math.floor(Math.random() * 250);
-        await sleep(base + jitter);
+        addUsage(usage, res.usage);
+        text = res.text;
+      } catch (err) {
+        const truncated = err as Error & { truncated?: boolean; usage?: TokenUsage };
+        if (!truncated?.truncated) throw err;
+        if (truncated.usage) addUsage(usage, truncated.usage);
+        console.warn(`[AI] ${truncated.message}`);
       }
-    }
 
-    const text = response.text;
+      let parsed: ReturnType<typeof CodeFilesSchema.safeParse> | null = null;
+      try {
+        parsed = text == null ? null : CodeFilesSchema.safeParse(parseModelJson(text));
+      } catch {
+        parsed = null;
+      }
 
-    let jsonText = text?.trim() || "";
-    if (jsonText.startsWith("```json")) {
-      jsonText = jsonText.replace(/```json\n?/g, "").replace(/```\n?/g, "");
-    } else if (jsonText.startsWith("```")) {
-      jsonText = jsonText.replace(/```\n?/g, "");
-    }
+      if (parsed?.success) {
+        const files: { [filename: string]: string } = {};
+        for (const f of parsed.data.files) files[f.path] = f.content;
+        return { files, tokenUsage: usage };
+      }
 
-    const result = JSON.parse(jsonText);
-
-    // Extract token usage from response if available, otherwise estimate
-    let inputTokens = 0;
-    let outputTokens = 0;
-
-    if ((response as any).usageMetadata) {
-      inputTokens = (response as any).usageMetadata.promptTokenCount || 0;
-      outputTokens = (response as any).usageMetadata.candidatesTokenCount || 0;
-    } else {
-      inputTokens = estimateTokens(prompt);
-      outputTokens = estimateTokens(jsonText);
-    }
-
-    const totalTokens = inputTokens + outputTokens;
-
-    return {
-      files: result.files || {},
-      tokenUsage: {
-        inputTokens,
-        outputTokens,
-        totalTokens,
-      },
-    };
-  } catch (error) {
-    console.error("Error generating code:", error);
-    if (isModelOverloaded(error)) {
-      throw new AIServiceUnavailableError(
-        "The AI model is overloaded. Please try again in a moment.",
-        5
+      // Always allow the one smaller-budget retry: a cut-off answer is common.
+      if (attempt >= Math.max(1, MAX_REPAIR_ATTEMPTS)) {
+        throw new Error(
+          text == null
+            ? "Generated code was too long and got cut off. Try again, or simplify the service."
+            : "Model returned invalid code files JSON"
+        );
+      }
+      compact = true;
+      console.warn(
+        `[AI] Code for "${serviceName}" was ${text == null ? "cut off" : "invalid"}, retrying with a smaller budget`
       );
     }
-    throw new Error("Failed to generate service code");
+  } catch (error) {
+    console.error("Error generating code:", error);
+    throw toServiceError(error, "Failed to generate service code");
   }
 }
 
@@ -792,7 +1164,7 @@ export async function evaluateArchitecture(
 Analyze the following architecture JSON and respond to the user's question with specific, prioritized guidance.
 
 Architecture:
-${JSON.stringify(architecture, null, 2)}
+${JSON.stringify(withoutLogos(architecture), null, 2)}
 
 User question:
 ${request}
@@ -804,44 +1176,19 @@ Respond with concise Markdown. Include:
 Avoid restating the entire JSON.`;
 
   try {
-    const response = await ai.models.generateContent({
-      model: "gemini-2.5-flash",
-      contents: prompt,
-    });
+    const res = await callModel({ model: MODELS.smart, contents: prompt });
 
-    if (!response.text) {
+    if (!res.text) {
       throw new Error("No response text from Gemini");
     }
 
-    let answer = response.text.trim();
-    if (answer.startsWith("```")) {
-      answer = answer.replace(/```(markdown)?\n?/g, "").replace(/```\s*$/g, "");
-    }
+    let answer = res.text.trim();
+    const fenced = answer.match(/^```(?:markdown|md)?\s*([\s\S]*?)\s*```$/i);
+    if (fenced) answer = fenced[1];
 
-    // Extract token usage from response if available, otherwise estimate
-    let inputTokens = 0;
-    let outputTokens = 0;
-
-    if ((response as any).usageMetadata) {
-      inputTokens = (response as any).usageMetadata.promptTokenCount || 0;
-      outputTokens = (response as any).usageMetadata.candidatesTokenCount || 0;
-    } else {
-      inputTokens = estimateTokens(prompt);
-      outputTokens = estimateTokens(answer);
-    }
-
-    const totalTokens = inputTokens + outputTokens;
-
-    return {
-      answer: answer.trim(),
-      tokenUsage: {
-        inputTokens,
-        outputTokens,
-        totalTokens,
-      },
-    };
+    return { answer: answer.trim(), tokenUsage: res.usage };
   } catch (error) {
     console.error("Error evaluating architecture:", error);
-    throw new Error("Failed to evaluate architecture");
+    throw toServiceError(error, "Failed to evaluate architecture");
   }
 }

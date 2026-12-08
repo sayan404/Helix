@@ -53,6 +53,7 @@ export const tokenUsageOperationEnum = pgEnum("token_usage_operation", [
   "architecture_generation",
   "code_generation",
   "architecture_evaluation",
+  "architecture_optimization",
 ]);
 
 // Architectures table
@@ -70,6 +71,8 @@ export const architectures = pgTable(
     scalingModel: varchar("scaling_model", { length: 50 }).notNull(),
     summary: text("summary"),
     estimatedCost: jsonb("estimated_cost"),
+    productDescription: text("product_description"),
+    workflowDocumentation: jsonb("workflow_documentation"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),

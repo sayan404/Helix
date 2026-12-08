@@ -6,8 +6,16 @@ import { and, eq } from "drizzle-orm";
 import { monitorApiRoute } from "@/lib/monitoring/api-monitoring";
 import * as Sentry from "@sentry/nextjs";
 import { getUserTokenQuota } from "@/lib/utils/token-quota";
+import {
+  buildServiceContext,
+  renderServiceContext,
+  type ContextArchitecture,
+} from "@/lib/ai/service-context";
 
 export const dynamic = 'force-dynamic';
+
+/** Services generated in parallel within one streamed request. */
+const CODEGEN_CONCURRENCY = 3;
 
 export async function POST(request: NextRequest) {
   return monitorApiRoute(
@@ -22,18 +30,24 @@ export async function POST(request: NextRequest) {
           serviceName,
           serviceType,
           technology,
+          serviceId,
           architectureId,
           services,
+          architecture: clientArchitecture,
         }: {
           serviceName?: string;
           serviceType?: string;
           technology?: string;
+          serviceId?: string;
           architectureId?: number | string | null;
           services?: Array<{
             serviceName: string;
             serviceType: string;
             technology?: string;
+            serviceId?: string;
           }>;
+          /** Used for context only when the architecture is not saved yet. */
+          architecture?: ContextArchitecture;
         } = body || {};
 
         if (
@@ -80,6 +94,57 @@ export async function POST(request: NextRequest) {
             : architectureId
             ? parseInt(architectureId)
             : null;
+
+        // Design context: prefer the saved (owned) architecture, which carries
+        // endpoint + workflow docs; fall back to the client's unsaved copy.
+        let contextArch: ContextArchitecture | null = null;
+        if (archIdNum) {
+          const [row] = await db
+            .select()
+            .from(schema.architectures)
+            .where(
+              and(
+                eq(schema.architectures.id, archIdNum),
+                eq(schema.architectures.userId, user.id)
+              )
+            )
+            .limit(1);
+          if (row) {
+            contextArch = {
+              services: (row.services as ContextArchitecture["services"]) || [],
+              connections:
+                (row.connections as ContextArchitecture["connections"]) || [],
+              summary: row.summary ?? undefined,
+              product_description: row.productDescription ?? undefined,
+              workflow_documentation:
+                (row.workflowDocumentation as ContextArchitecture["workflow_documentation"]) ??
+                undefined,
+            };
+          }
+        }
+        if (
+          !contextArch &&
+          clientArchitecture &&
+          Array.isArray(clientArchitecture.services) &&
+          Array.isArray(clientArchitecture.connections)
+        ) {
+          contextArch = clientArchitecture;
+        }
+
+        const contextFor = (svc: { serviceId?: string; serviceName: string }) => {
+          if (!contextArch) return undefined;
+          try {
+            const ctx = buildServiceContext(contextArch, {
+              id: svc.serviceId,
+              name: svc.serviceName,
+            });
+            return ctx ? renderServiceContext(ctx) : undefined;
+          } catch (e) {
+            // Malformed context must never block generation.
+            console.warn("[generate-code] Could not build service context:", e);
+            return undefined;
+          }
+        };
 
         const persistResult = async (
           svcName: string,
@@ -137,12 +202,19 @@ export async function POST(request: NextRequest) {
           const encoder = new TextEncoder();
           const stream = new ReadableStream<Uint8Array>({
             async start(controller) {
+              let closed = false;
               const send = (event: string, data: any) => {
-                controller.enqueue(
-                  encoder.encode(
-                    `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`
-                  )
-                );
+                if (closed) return;
+                try {
+                  controller.enqueue(
+                    encoder.encode(
+                      `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`
+                    )
+                  );
+                } catch {
+                  // Client went away; keep generating so results are saved.
+                  closed = true;
+                }
               };
 
               const list =
@@ -153,12 +225,18 @@ export async function POST(request: NextRequest) {
                         serviceName: serviceName as string,
                         serviceType: serviceType as string,
                         technology,
+                        serviceId,
                       },
                     ];
 
-              send("start", { total: list.length });
+              send("start", {
+                total: list.length,
+                services: list.map((s) => s.serviceName),
+              });
 
-              for (let i = 0; i < list.length; i++) {
+              // A few services at a time: one-by-one made large designs take
+              // many minutes before most of the code appeared.
+              const runOne = async (i: number) => {
                 const svc = list[i];
                 send("service_start", {
                   index: i + 1,
@@ -170,7 +248,8 @@ export async function POST(request: NextRequest) {
                   const result = await generateServiceCode(
                     svc.serviceName,
                     svc.serviceType,
-                    svc.technology
+                    svc.technology,
+                    contextFor(svc)
                   );
                   await persistResult(svc.serviceName, result);
 
@@ -203,14 +282,26 @@ export async function POST(request: NextRequest) {
                       total: list.length,
                       serviceName: svc.serviceName,
                       status: 500,
-                      error: "Failed to generate code",
+                      error:
+                        typeof anyErr?.message === "string" && /too long/i.test(anyErr.message)
+                          ? anyErr.message
+                          : "Failed to generate code",
                     });
                   }
                 }
-              }
+              };
+              let next = 0;
+              await Promise.all(
+                Array.from(
+                  { length: Math.min(CODEGEN_CONCURRENCY, list.length) },
+                  async () => {
+                    while (next < list.length) await runOne(next++);
+                  }
+                )
+              );
 
               send("done", { ok: true });
-              controller.close();
+              if (!closed) controller.close();
             },
           });
 
@@ -227,7 +318,8 @@ export async function POST(request: NextRequest) {
         const result = await generateServiceCode(
           serviceName as string,
           serviceType as string,
-          technology
+          technology,
+          contextFor({ serviceId, serviceName: serviceName as string })
         );
         await persistResult(serviceName as string, result);
 

@@ -2,6 +2,7 @@ import { cookies } from "next/headers";
 import { eq } from "drizzle-orm";
 import { db, schema } from "@/lib/db/drizzle";
 import { verifyToken } from "./utils";
+import { AUTH_COOKIE_NAME } from "@/lib/auth/cookie";
 
 export async function getCurrentUser() {
   if (!db) {
@@ -10,7 +11,7 @@ export async function getCurrentUser() {
 
   try {
     const cookieStore = await cookies();
-    const token = cookieStore.get("auth-token")?.value;
+    const token = cookieStore.get(AUTH_COOKIE_NAME)?.value;
 
     if (!token) {
       return null;

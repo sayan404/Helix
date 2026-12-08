@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { X, Save, Trash2, ArrowLeftRight } from 'lucide-react';
+import { KIND_LABELS, kindOf, normalizeRole, SUGGESTED_ROLES } from '@/lib/roles';
+import { LogoPicker } from './logos';
 
 interface PropertiesPanelProps {
   selectedElement: { type: 'node' | 'edge', data: any } | null;
@@ -7,7 +9,6 @@ interface PropertiesPanelProps {
   onUpdateEdge: (id: string, data: any) => void;
   onDeleteElement: (id: string) => void;
   onClose: () => void;
-  componentLibrary: any[];
 }
 
 export const PropertiesPanel = ({ 
@@ -16,11 +17,16 @@ export const PropertiesPanel = ({
   onUpdateEdge,
   onDeleteElement, 
   onClose,
-  componentLibrary
 }: PropertiesPanelProps) => {
   
   // Node Form State
-  const [nodeData, setNodeData] = useState({
+  const [nodeData, setNodeData] = useState<{
+    name: string;
+    technology: string;
+    description: string;
+    type: string;
+    logo?: string;
+  }>({
     name: '',
     technology: '',
     description: '',
@@ -40,7 +46,8 @@ export const PropertiesPanel = ({
         name: selectedElement.data.data.name || '',
         technology: selectedElement.data.data.technology || '',
         description: selectedElement.data.data.description || '',
-        type: selectedElement.data.data.type || 'service'
+        type: selectedElement.data.data.type || 'service',
+        logo: selectedElement.data.data.logo,
       });
     } else if (selectedElement?.type === 'edge') {
       setEdgeData({
@@ -66,7 +73,10 @@ export const PropertiesPanel = ({
 
   const handleSave = () => {
     if (selectedElement.type === 'node') {
-      onUpdateNode(selectedElement.data.id, nodeData);
+      onUpdateNode(selectedElement.data.id, {
+        ...nodeData,
+        type: normalizeRole(nodeData.type) || 'service',
+      });
     } else {
       onUpdateEdge(selectedElement.data.id, edgeData);
     }
@@ -120,23 +130,25 @@ export const PropertiesPanel = ({
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Type</label>
-              <select
+              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Role</label>
+              <input
+                type="text"
                 name="type"
+                list="helix-role-options"
                 value={nodeData.type}
                 onChange={handleNodeChange}
-                className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 text-sm bg-white dark:bg-gray-700 dark:text-white"
-              >
-                {componentLibrary.map((category) => (
-                  <optgroup key={category.id} label={category.label}>
-                    {category.items.map((item: any) => (
-                      <option key={item.type} value={item.type}>
-                        {item.label}
-                      </option>
-                    ))}
-                  </optgroup>
+                maxLength={40}
+                placeholder="any role, e.g. vector-db"
+                className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 dark:bg-gray-700 dark:text-white text-sm"
+              />
+              <datalist id="helix-role-options">
+                {SUGGESTED_ROLES.map((r) => (
+                  <option key={r} value={r} />
                 ))}
-              </select>
+              </datalist>
+              <p className="mt-1 text-xs text-gray-400">
+                Simulated as {KIND_LABELS[kindOf(nodeData.type, nodeData.technology)]}
+              </p>
             </div>
 
             <div>
@@ -147,6 +159,15 @@ export const PropertiesPanel = ({
                 value={nodeData.technology}
                 onChange={handleNodeChange}
                 className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 dark:bg-gray-700 dark:text-white text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Logo</label>
+              <LogoPicker
+                value={nodeData.logo}
+                technology={nodeData.technology}
+                onChange={(logo) => setNodeData((prev) => ({ ...prev, logo }))}
               />
             </div>
 

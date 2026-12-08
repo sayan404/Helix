@@ -13,10 +13,10 @@ Helix is an AI-powered platform that bridges the gap between system design ideas
 Helix doesn't just generate diagrams—it creates **complete, production-ready system designs** with:
 
 - **🤖 AI-Powered Architecture Generation**: Convert plain English prompts into sophisticated, scalable system architectures with proper component identification, technology recommendations, and communication patterns
-- **🎨 Interactive Visual Whiteboard**: Drag-and-drop diagram editor with real-time visualization, zoom, pan, and manual editing capabilities
+- **🎨 Interactive Visual Whiteboard**: Diagram editor where people and the AI can use any role and any stack: add a component by name ("Supabase", "Temporal", "Stripe"), and its logo is picked automatically from ~3,500 brand logos, chosen in a picker, or uploaded. The simulator, cost model and spec pack work from how each component behaves (`lib/roles.ts`)
 - **💰 Intelligent Cost Estimation**: Get detailed monthly infrastructure cost breakdowns (compute, storage, network) before you build
 - **⚡ Performance Simulation Engine**: Simulate load testing scenarios with RPS calculations, latency metrics (P95, P99), and scalability predictions
-- **💻 AI Code Generation**: Generate complete boilerplate code for all services (TypeScript/Node.js) with proper structure, Dockerfiles, and API handlers
+- **📐 Spec Pack for Coding Agents**: Download the design as a spec pack (AGENTS.md, architecture and workflow docs, an OpenAPI spec per service, env vars) and hand it to Claude Code, Cursor or Copilot to build the real system
 - **📦 One-Click Project Export**: Download complete Docker-ready projects with docker-compose.yml, README, and all generated code
 - **🔍 Pattern-Based Similarity Search**: Find similar architectures from your past projects using intelligent pattern matching
 - **💬 Conversational AI Assistant**: Iterate on designs through natural language conversations—ask for improvements, evaluate risks, or request modifications
@@ -80,6 +80,19 @@ Helix doesn't just generate diagrams—it creates **complete, production-ready s
 
 ### 4. Load Simulation & Performance Analysis
 
+The simulator (`lib/sim/load-simulator.ts`) models the architecture as a graph of queues:
+traffic enters at the clients, flows along each connection, and every component has a
+technology-based capacity and service time. It reports the **max sustainable RPS**, the
+**bottleneck component** (highlighted in red on the canvas), per-component utilization,
+and avg/p95/p99 latency at a target RPS. Async consumers are modelled off the request path.
+Results are relative estimates for comparing designs, not a substitute for a load test.
+
+**Performance agent.** Ask Helix to *optimize for N RPS* and an agent iterates on the design
+with real tools: it runs the simulator, applies validated design edits (scale replicas, add a
+cache, move work behind a queue) and re-simulates until the goal is met or its step/token
+budget runs out. The simulator, not the model, decides whether the goal was met, and nothing
+is saved until you click *Apply* (`lib/agent/`, `POST /api/optimize`).
+
 **Simulates:**
 
 - Various request-per-second (RPS) scenarios
@@ -93,7 +106,22 @@ Helix doesn't just generate diagrams—it creates **complete, production-ready s
 - Real-time performance metrics display
 - Scalability predictions
 
-<!-- ### 5. AI Code Generation
+### 5. Spec Pack
+
+The **Spec pack** button (next to the Design / Simulation tabs) downloads a zip built from the
+design, with no model calls:
+
+- `AGENTS.md` (and `CLAUDE.md`): rules and a dependency-ordered build plan for coding agents
+- `docs/architecture.md`: components, connections, Mermaid diagram, scaling and simulated capacity
+- `docs/workflows.md`: end-to-end flows
+- `services/<name>/openapi.json` + `SPEC.md` per backend service, `apps/<name>/SPEC.md` per client
+- `infra/.env.example`: the address every service reads for each dependency
+- `prompts/build.md`: a ready-to-paste prompt
+
+Per-service code generation (the former Code tab) is switched off with `CODEGEN_ENABLED` in
+`app/workspace/page.tsx`; the spec pack replaces it.
+
+<!-- ### 6. AI Code Generation (disabled)
 
 **Generates complete boilerplate for each service:**
 
@@ -417,11 +445,32 @@ _Example: A $10 contribution gives you 12,750 tokens!_
 
 3. **Set up environment variables:**
 
-   Create `.env.local` file:
+   Copy the template and fill in the values (every variable is documented there):
 
    ```bash
-   # Required
-   GEMINI_API_KEY=your_gemini_api_key_here
+   cp .env.example .env.local
+   ```
+
+   The essentials:
+
+   ```bash
+   # Required: a key for the AI provider you use
+   GEMINI_API_KEY=your_gemini_api_key_here        # Google Gemini (default provider)
+   # AI_PROVIDER=anthropic                        # use Claude models instead
+   # ANTHROPIC_API_KEY=your_anthropic_api_key
+   JWT_SECRET=a_long_random_string   # required in production (openssl rand -base64 32)
+   # AUTH_TOKEN_NAME=auth-token      # optional: session cookie name
+
+   # Optional: AI tuning
+   GEMINI_MODEL_FAST=gemini-3.5-flash-lite   # prompt analysis
+   GEMINI_MODEL_SMART=gemini-3.6-flash       # architecture design, evaluation, optimizer agent
+   GEMINI_MODEL_CODE=gemini-3.5-flash-lite   # per-service code generation (defaults to FAST)
+   AI_MAX_REPAIR_ATTEMPTS=1                  # times the model may fix its own invalid output
+   # With AI_PROVIDER=anthropic (defaults shown):
+   ANTHROPIC_MODEL_FAST=claude-haiku-5-5     # prompt analysis
+   ANTHROPIC_MODEL_SMART=claude-sonnet-5-5   # architecture design, evaluation, optimizer agent
+   ANTHROPIC_MODEL_CODE=claude-haiku-5-5     # per-service code generation (defaults to FAST)
+   ANTHROPIC_EFFORT=medium                   # thinking effort for design/agent: low|medium|high|xhigh|max
 
    # Optional: Database (for persistence)
    DATABASE_URL=postgresql://user:password@localhost:5432/helix
@@ -489,6 +538,7 @@ For architecture persistence and advanced features:
 3. **Add environment variables:**
 
    - `GEMINI_API_KEY` (required)
+   - `JWT_SECRET` (required in production)
    - `DATABASE_URL` (optional)
    - `SENTRY_DSN` (optional)
 
@@ -793,3 +843,17 @@ MIT License - see LICENSE file for details
 
 _Built with ❤️ using Next.js, TypeScript, and Google Gemini AI_
 
+---
+
+## Testing & AI quality evals
+
+```bash
+pnpm test                 # unit tests (schema/graph validation, simulator, eval scoring)
+pnpm eval                 # generate all benchmark designs and score them (uses the configured provider)
+pnpm eval --models gemini-3.6-flash,gemini-3.8-flash --judge   # compare models, add LLM-judge scores
+pnpm eval --cases chat-app,ecommerce --runs 3                # focus on a few cases, repeat for variance
+```
+
+Benchmark prompts and their expectations live in `evals/architecture/cases.json`.
+Reports are written to `evals/architecture/results/` (git-ignored). Run the eval before and
+after any prompt or model change to see whether it actually helped.

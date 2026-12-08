@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState, useRef } from "react";
+import React, { useCallback, useEffect, useMemo, useState, useRef } from "react";
 import ReactFlow, {
   MiniMap,
   Controls,
@@ -16,12 +16,14 @@ import ReactFlow, {
   MarkerType,
   NodeChange,
   applyNodeChanges,
+  getRectOfNodes,
+  getTransformForBounds,
 } from "reactflow";
 import "reactflow/dist/style.css";
+import { toPng } from "html-to-image";
 import { v4 as uuidv4 } from "uuid";
 import {
   Layout,
-  Menu,
   X,
   HelpCircle,
   ArrowRight,
@@ -45,10 +47,18 @@ import {
 import { ScalabilityMetrics, CodeTemplate } from "@/lib/types";
 import { useToast } from "@/components/ui/use-toast";
 
-import CustomNode, { ComponentLibraryContext } from "./CustomNode";
-import { Sidebar } from "./Sidebar";
+import CustomNode, {
+  SimulationOverlayContext,
+  type NodeLoad,
+} from "./CustomNode";
+import { AddComponentPopover, type NewComponent } from "./AddComponentPopover";
+import { kindOf } from "@/lib/roles";
 import { PropertiesPanel } from "./PropertiesPanel";
-import { getLayoutedElements } from "./utils/layout";
+import { getTieredLayout } from "./utils/layout";
+import { DiagramLanes, DiagramLegend } from "./DiagramLanes";
+import { DiagramFxContext, flowEdgeTypes, type DiagramFx } from "./FlowEdge";
+import { LoadTestPanel } from "./LoadTestPanel";
+import { nodeLoadsAt } from "@/lib/sim/live-load";
 import { ArchitectureBlueprint } from "@/lib/types";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 
@@ -58,26 +68,75 @@ const nodeTypes = {
 
 interface DiagramEditorProps {
   architecture: ArchitectureBlueprint | null;
-  componentLibrary: any[];
+  /** @deprecated Roles are open now; kept so existing callers compile. */
+  componentLibrary?: unknown;
   onSave?: (arch: ArchitectureBlueprint) => void | Promise<void>;
   onSimulate?: () => Promise<void>;
   onGenerateCode?: () => Promise<void>;
   onExport?: (arch: ArchitectureBlueprint) => Promise<void>;
   isSimulating?: boolean;
   isGeneratingCode?: boolean;
+  /** Last load-simulation result, shown as a per-node overlay. */
+  simulation?: ScalabilityMetrics | null;
+  /** Select and zoom to a node; a new nonce re-triggers the same id. */
+  focusRequest?: { id: string; nonce: number } | null;
 }
 
 const DiagramEditor = ({
   architecture,
-  componentLibrary,
   onSave,
   onSimulate,
   onGenerateCode,
   onExport,
   isSimulating = false,
   isGeneratingCode = false,
+  simulation = null,
+  focusRequest = null,
 }: DiagramEditorProps) => {
   const { toast } = useToast();
+
+  // Load overlay from the last simulation.
+  const [showLoad, setShowLoad] = useState(true);
+  // Live entry load from the traffic dial (null = the simulation's target).
+  const [liveRps, setLiveRps] = useState<number | null>(null);
+  useEffect(() => {
+    if (simulation) setShowLoad(true);
+    setLiveRps(null);
+  }, [simulation]);
+  const loadByNode = useMemo(() => {
+    if (!simulation?.nodes?.length) return null;
+    if (liveRps != null) return nodeLoadsAt(simulation, liveRps) as Map<string, NodeLoad>;
+    const map = new Map<string, NodeLoad>();
+    for (const n of simulation.nodes) {
+      map.set(n.id, {
+        utilization: n.utilization,
+        loadRps: n.load_rps,
+        status: n.status,
+        isBottleneck: simulation.bottleneck?.id === n.id,
+        onRequestPath: n.on_request_path,
+      });
+    }
+    return map;
+  }, [simulation, liveRps]);
+
+  // Components the latest change added to this same design: they glow.
+  const prevArchRef = useRef<{ id?: string; ids: Set<string> } | null>(null);
+  const newIds = useMemo(() => {
+    const prev = prevArchRef.current;
+    if (!architecture || !prev || prev.id !== architecture.id) return new Set<string>();
+    return new Set(
+      (architecture.services || []).filter((s) => !prev.ids.has(s.id)).map((s) => s.id)
+    );
+  }, [architecture]);
+  useEffect(() => {
+    prevArchRef.current = architecture
+      ? { id: architecture.id, ids: new Set((architecture.services || []).map((s) => s.id)) }
+      : null;
+  }, [architecture]);
+
+  // Hover spotlight: the hovered node and its direct neighbours.
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
   // Dark Mode State
   const [isDarkMode, setIsDarkMode] = useState(() => {
     if (typeof window !== "undefined") {
@@ -112,7 +171,7 @@ const DiagramEditor = ({
     const nodes: Node[] = services.map((svc) => ({
       id: svc.id,
       type: "custom",
-      data: { ...svc },
+      data: { ...svc, ...(newIds.has(svc.id) ? { __isNew: true } : {}) },
       position: { x: 0, y: 0 }, // Will be set by layout
     }));
 
@@ -123,7 +182,8 @@ const DiagramEditor = ({
       sourceHandle: "source-bottom", // Default to bottom source
       targetHandle: "target-top", // Default to top target
       label: conn.protocol,
-      type: "smoothstep",
+      // Curves read better than right angles once lines attach on facing sides.
+      type: "default",
       animated: conn.type === "async",
       style: {
         stroke: conn.type === "async" ? "#f97316" : "#64748b",
@@ -136,11 +196,48 @@ const DiagramEditor = ({
       data: { ...conn },
     }));
 
-    return getLayoutedElements(nodes, edges);
-  }, [architecture]);
+    const laid = getTieredLayout(nodes, edges);
+    // Entrance stagger, top to bottom: the design "builds" itself.
+    const order = [...laid.nodes].sort(
+      (a, b) => a.position.y - b.position.y || a.position.x - b.position.x
+    );
+    const delay = new Map(order.map((n, i) => [n.id, Math.min(i * 45, 900)]));
+    return {
+      ...laid,
+      nodes: laid.nodes.map((n) => ({
+        ...n,
+        data: { ...n.data, __enterDelay: delay.get(n.id) ?? 0 },
+      })),
+    };
+  }, [architecture, newIds]);
 
   const [nodes, setNodes] = useNodesState([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState([]);
+
+  const fx = useMemo<DiagramFx>(() => {
+    let focusIds: Set<string> | null = null;
+    if (hoveredId) {
+      focusIds = new Set([hoveredId]);
+      for (const e of edges) {
+        if (e.source === hoveredId) focusIds.add(e.target);
+        if (e.target === hoveredId) focusIds.add(e.source);
+      }
+    } else if (hoveredEdgeId) {
+      const e = edges.find((x) => x.id === hoveredEdgeId);
+      if (e) focusIds = new Set([e.source, e.target]);
+    }
+    return {
+      hoveredId,
+      hoveredEdgeId,
+      focusIds,
+      load: showLoad ? loadByNode : null,
+      dense: edges.length > 60,
+      intensity:
+        showLoad && liveRps != null && simulation?.max_rps
+          ? liveRps / simulation.max_rps
+          : null,
+    };
+  }, [hoveredId, hoveredEdgeId, edges, showLoad, loadByNode, liveRps, simulation]);
 
   // Selection State
   const [selectedElement, setSelectedElement] = useState<{
@@ -151,7 +248,6 @@ const DiagramEditor = ({
   const reactFlowWrapperRef = useRef<HTMLDivElement>(null);
 
   // Mobile/Responsive States
-  const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const [isPropertiesOpen, setIsPropertiesOpen] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
 
@@ -293,16 +389,28 @@ const DiagramEditor = ({
     }
   }, [processInitialData, setNodes, setEdges, reactFlowInstance]);
 
+  // Focus a node requested from outside (e.g. a component chip in the chat).
+  // Runs after the initial fit-to-view above so it is not overridden.
+  useEffect(() => {
+    if (!focusRequest || !reactFlowInstance) return;
+    const { id } = focusRequest;
+    setNodes((nds) => nds.map((n) => ({ ...n, selected: n.id === id })));
+    const timeoutId = setTimeout(() => {
+      if (!reactFlowInstance.getNode?.(id)) return;
+      reactFlowInstance.fitView({
+        nodes: [{ id }],
+        padding: 1.2,
+        maxZoom: 1.1,
+        duration: 600,
+      });
+    }, 400);
+    return () => clearTimeout(timeoutId);
+  }, [focusRequest, reactFlowInstance, setNodes]);
+
   // Handle Window Resize for Responsive Layout
   useEffect(() => {
     const handleResize = () => {
-      if (window.innerWidth < 1024) {
-        setIsSidebarOpen(false);
-        setIsPropertiesOpen(false);
-      } else {
-        setIsSidebarOpen(true);
-        setIsPropertiesOpen(true);
-      }
+      setIsPropertiesOpen(window.innerWidth >= 1024);
     };
 
     handleResize();
@@ -325,7 +433,7 @@ const DiagramEditor = ({
           return addEdge(
             {
               ...params,
-              type: "smoothstep",
+              type: "default",
               markerEnd: { type: MarkerType.ArrowClosed },
               style: { strokeWidth: 2, stroke: "#64748b" },
             },
@@ -338,39 +446,32 @@ const DiagramEditor = ({
     [setNodes, setEdges, saveToHistory]
   );
 
-  const onDragOver = useCallback((event: React.DragEvent) => {
-    event.preventDefault();
-    event.dataTransfer.dropEffect = "move";
-  }, []);
-
-  const onDrop = useCallback(
-    (event: React.DragEvent) => {
-      event.preventDefault();
-      if (!reactFlowInstance) return;
-
-      const type = event.dataTransfer.getData("application/reactflow/type");
-      const label = event.dataTransfer.getData("application/reactflow/label");
-
-      if (typeof type === "undefined" || !type) return;
-
-      const position = reactFlowInstance.screenToFlowPosition({
-        x: event.clientX,
-        y: event.clientY,
-      });
-
+  // Add a component typed by name; it lands in the middle of the view.
+  const addComponent = useCallback(
+    (c: NewComponent) => {
+      const wrapper = reactFlowWrapperRef.current;
+      const rect = wrapper?.getBoundingClientRect();
+      const center =
+        reactFlowInstance && rect
+          ? reactFlowInstance.screenToFlowPosition({
+              x: rect.left + rect.width / 2,
+              y: rect.top + rect.height / 2,
+            })
+          : { x: 0, y: 0 };
+      // Nudge so repeated adds do not stack exactly on top of each other.
+      const jitter = () => Math.round((Math.random() - 0.5) * 60);
       const newNode: Node = {
         id: uuidv4(),
         type: "custom",
-        position,
+        position: { x: center.x - 110 + jitter(), y: center.y - 40 + jitter() },
         data: {
-          name: `New ${label}`,
-          type: type,
-          technology: "Pending...",
-          description: "New component",
+          name: c.name,
+          type: c.type,
+          technology: c.technology,
+          description: "",
+          __isNew: true,
         },
       };
-
-      // Save state before adding node
       setNodes((nds) => {
         setEdges((eds) => {
           saveToHistory(nds, eds);
@@ -378,6 +479,8 @@ const DiagramEditor = ({
         });
         return nds.concat(newNode);
       });
+      setSelectedElement({ type: "node", data: newNode });
+      setIsPropertiesOpen(true);
     },
     [reactFlowInstance, setNodes, setEdges, saveToHistory]
   );
@@ -387,7 +490,6 @@ const DiagramEditor = ({
     setSelectedElement({ type: "node", data: node });
     if (window.innerWidth < 1024) {
       setIsPropertiesOpen(true);
-      setIsSidebarOpen(false);
     }
   }, []);
 
@@ -396,7 +498,6 @@ const DiagramEditor = ({
     setSelectedElement({ type: "edge", data: edge });
     if (window.innerWidth < 1024) {
       setIsPropertiesOpen(true);
-      setIsSidebarOpen(false);
     }
   }, []);
 
@@ -519,8 +620,8 @@ const DiagramEditor = ({
 
   const onLayout = useCallback(
     (direction: string) => {
-      const { nodes: layoutedNodes, edges: layoutedEdges } =
-        getLayoutedElements(nodes, edges, direction);
+      void direction;
+      const { nodes: layoutedNodes, edges: layoutedEdges } = getTieredLayout(nodes, edges);
       setNodes([...layoutedNodes]);
       setEdges([...layoutedEdges]);
     },
@@ -549,6 +650,9 @@ const DiagramEditor = ({
         type: node.data.type as any,
         technology: node.data.technology,
         description: node.data.description,
+        // Keep scaling set by the optimizer or a previous iteration.
+        ...(node.data.replicas ? { replicas: node.data.replicas } : {}),
+        ...(node.data.logo ? { logo: node.data.logo } : {}),
       }));
 
       const connections = edges.map((edge) => ({
@@ -622,6 +726,8 @@ const DiagramEditor = ({
         type: node.data.type as any,
         technology: node.data.technology || undefined,
         description: node.data.description || undefined,
+        ...(node.data.replicas ? { replicas: node.data.replicas } : {}),
+        ...(node.data.logo ? { logo: node.data.logo } : {}),
       }));
 
       const connections = edges.map((edge) => ({
@@ -683,6 +789,7 @@ const DiagramEditor = ({
           type: service.type,
           technology: service.technology,
           description: service.description,
+          ...(service.replicas ? { replicas: service.replicas } : {}),
         })),
 
         // Component Connections
@@ -759,150 +866,59 @@ const DiagramEditor = ({
     }
   }, [architecture, nodes, edges, toast]);
 
-  // Handle snapshot - capture diagram as image and download
+  // Snapshot: render the diagram layer (nodes + SVG edges and labels) at its
+  // natural bounds, independent of the current pan/zoom.
   const takeSnapshot = useCallback(async () => {
-    if (!reactFlowWrapperRef.current || !reactFlowInstance) {
+    const wrapper = reactFlowWrapperRef.current;
+    const viewportEl = wrapper?.querySelector(
+      ".react-flow__viewport"
+    ) as HTMLElement | null;
+    if (!wrapper || !viewportEl || nodes.length === 0) {
       toast({
-        title: "Unable to capture snapshot",
-        description: "Please try again.",
+        title: "Nothing to capture",
+        description: "Add components to the diagram first.",
         variant: "destructive",
       });
       return;
     }
 
+    // Freeze motion (entrance animations, particles) so the capture shows the
+    // finished design rather than an animation frame.
+    wrapper.classList.add("rf-snapshot");
+    setHoveredId(null);
+    setHoveredEdgeId(null);
     try {
-      // Dynamically import html2canvas
-      let html2canvas: any;
-      try {
-        html2canvas = (await import("html2canvas")).default;
-      } catch (importError) {
-        toast({
-          title: "Library required",
-          description:
-            "html2canvas library is required for snapshots. Please install it: npm install html2canvas",
-          variant: "destructive",
-        });
-        return;
+      // Two frames: let the hover reset and the class apply before capture.
+      for (let i = 0; i < 2; i++) {
+        await new Promise((r) => requestAnimationFrame(() => r(null)));
       }
+      const PADDING = 56; // room for load badges above nodes
+      const bounds = getRectOfNodes(nodes);
+      const width = Math.ceil(bounds.width + PADDING * 2);
+      const height = Math.ceil(bounds.height + PADDING * 2);
+      // Same as fitting the bounds at zoom 1, with the padding as margin.
+      const [x, y] = getTransformForBounds(bounds, width, height, 1, 1, 0);
+      const pixelRatio = Math.min(2, 8000 / Math.max(width, height));
 
-      // Get the ReactFlow pane element - this contains the actual diagram
-      const reactFlowPane = reactFlowWrapperRef.current.querySelector(
-        ".react-flow__pane"
-      ) as HTMLElement;
-      if (!reactFlowPane) {
-        toast({
-          title: "Capture failed",
-          description: "Could not find diagram pane to capture.",
-          variant: "destructive",
-        });
-        return;
-      }
-
-      // Temporarily hide UI elements for clean capture
-      const controls = reactFlowWrapperRef.current.querySelector(
-        ".react-flow__controls"
-      ) as HTMLElement;
-      const minimap = reactFlowWrapperRef.current.querySelector(
-        ".react-flow__minimap"
-      ) as HTMLElement;
-      const panel = reactFlowWrapperRef.current.querySelector(
-        ".react-flow__panel"
-      ) as HTMLElement;
-      const attribution = reactFlowWrapperRef.current.querySelector(
-        ".react-flow__attribution"
-      ) as HTMLElement;
-
-      const hiddenElements: Array<{
-        element: HTMLElement;
-        originalDisplay: string;
-      }> = [];
-
-      [controls, minimap, panel, attribution].forEach((el) => {
-        if (el) {
-          hiddenElements.push({
-            element: el,
-            originalDisplay: el.style.display,
-          });
-          el.style.display = "none";
-        }
+      const dataUrl = await toPng(viewportEl, {
+        backgroundColor: isDarkMode ? "#0f172a" : "#f8fafc",
+        width,
+        height,
+        pixelRatio,
+        style: {
+          width: `${width}px`,
+          height: `${height}px`,
+          transform: `translate(${x}px, ${y}px) scale(1)`,
+        },
       });
 
-      // Wait a bit for UI to update
-      await new Promise((resolve) => setTimeout(resolve, 100));
-
-      // Calculate the bounds of all nodes to capture only the diagram area
-      const nodeElements = reactFlowPane.querySelectorAll(".react-flow__node");
-      let minX = Infinity,
-        minY = Infinity,
-        maxX = -Infinity,
-        maxY = -Infinity;
-
-      if (nodeElements.length > 0) {
-        nodeElements.forEach((node) => {
-          const rect = node.getBoundingClientRect();
-          const paneRect = reactFlowPane.getBoundingClientRect();
-          const relativeX = rect.left - paneRect.left;
-          const relativeY = rect.top - paneRect.top;
-
-          minX = Math.min(minX, relativeX);
-          minY = Math.min(minY, relativeY);
-          maxX = Math.max(maxX, relativeX + rect.width);
-          maxY = Math.max(maxY, relativeY + rect.height);
-        });
-
-        // Add padding
-        const padding = 50;
-        minX = Math.max(0, minX - padding);
-        minY = Math.max(0, minY - padding);
-        maxX = Math.min(reactFlowPane.scrollWidth, maxX + padding);
-        maxY = Math.min(reactFlowPane.scrollHeight, maxY + padding);
-      } else {
-        // If no nodes, capture the entire viewport
-        minX = 0;
-        minY = 0;
-        maxX = reactFlowPane.scrollWidth;
-        maxY = reactFlowPane.scrollHeight;
-      }
-
-      // Capture the canvas with calculated bounds
-      const canvas = await html2canvas(reactFlowPane, {
-        backgroundColor: isDarkMode ? "#111827" : "#f9fafb",
-        scale: 2, // Higher quality
-        useCORS: true,
-        logging: false,
-        x: minX,
-        y: minY,
-        width: maxX - minX,
-        height: maxY - minY,
-        windowWidth: reactFlowPane.scrollWidth,
-        windowHeight: reactFlowPane.scrollHeight,
-      });
-
-      // Restore hidden elements
-      hiddenElements.forEach(({ element, originalDisplay }) => {
-        element.style.display = originalDisplay;
-      });
-
-      // Convert canvas to blob and download
-      canvas.toBlob((blob: Blob | null) => {
-        if (!blob) {
-          toast({
-            title: "Failed to create image",
-            description: "Please try again.",
-            variant: "destructive",
-          });
-          return;
-        }
-
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement("a");
-        link.href = url;
-        link.download = `diagram-snapshot-${Date.now()}.png`;
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-        URL.revokeObjectURL(url);
-      }, "image/png");
+      const link = document.createElement("a");
+      link.href = dataUrl;
+      link.download = `helix-diagram-${Date.now()}.png`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      toast({ title: "Snapshot saved", description: `${width}×${height} PNG downloaded.` });
     } catch (error) {
       console.error("Error taking snapshot:", error);
       toast({
@@ -910,11 +926,14 @@ const DiagramEditor = ({
         description: "Please try again.",
         variant: "destructive",
       });
+    } finally {
+      wrapper.classList.remove("rf-snapshot");
     }
-  }, [reactFlowInstance, isDarkMode, toast]);
+  }, [nodes, isDarkMode, toast]);
 
   return (
-    <ComponentLibraryContext.Provider value={componentLibrary}>
+    <SimulationOverlayContext.Provider value={showLoad ? loadByNode : null}>
+    <DiagramFxContext.Provider value={fx}>
       <div className="flex h-full w-full overflow-hidden bg-gray-50 dark:bg-gray-900 transition-colors duration-300">
         {/* Header / Toolbar */}
         <div className="absolute top-0 left-0 right-0 h-14 bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 z-50 flex items-center justify-between px-4 shadow-sm transition-colors duration-300">
@@ -922,6 +941,7 @@ const DiagramEditor = ({
             <h1 className="font-bold text-gray-800 dark:text-white text-lg hidden sm:block">
               Diagram Editor
             </h1>
+            <AddComponentPopover onAdd={addComponent} />
             {historyIndex > 0 && (
               <div className="flex items-center gap-2 px-3 py-1.5 bg-amber-100 dark:bg-amber-900/30 border border-amber-300 dark:border-amber-700 rounded-md text-amber-800 dark:text-amber-200 text-xs font-medium animate-pulse">
                 <span className="w-2 h-2 bg-amber-500 rounded-full"></span>
@@ -1017,39 +1037,11 @@ const DiagramEditor = ({
               )}
             </button> */}
 
-            <button
-              className="p-2 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-md text-gray-600 dark:text-gray-300 transition-colors"
-              onClick={() => setIsSidebarOpen(!isSidebarOpen)}
-              title="Toggle Sidebar"
-            >
-              {isSidebarOpen ? (
-                <X className="w-5 h-5" />
-              ) : (
-                <Menu className="w-5 h-5" />
-              )}
-            </button>
           </div>
         </div>
 
         {/* Main Content Area */}
         <div className="flex-1 flex pt-14 relative h-full overflow-hidden">
-          {/* Sidebar */}
-          <div
-            className={`
-              absolute lg:relative z-40 h-full bg-white dark:bg-gray-800 transition-all duration-300 ease-in-out shadow-lg lg:shadow-none
-              ${
-                isSidebarOpen
-                  ? "w-40 translate-x-0"
-                  : "w-0 -translate-x-full lg:w-0 lg:translate-x-0"
-              }
-              overflow-hidden border-r border-gray-200 dark:border-gray-700 flex-shrink-0
-            `}
-          >
-            <div className="w-40 h-full overflow-hidden">
-              <Sidebar componentLibrary={componentLibrary} />
-            </div>
-          </div>
-
           {/* Canvas */}
           <div
             ref={reactFlowWrapperRef}
@@ -1062,27 +1054,41 @@ const DiagramEditor = ({
               onEdgesChange={onEdgesChange}
               onConnect={onConnect}
               onInit={setReactFlowInstance}
-              onDrop={onDrop}
-              onDragOver={onDragOver}
               onNodeClick={onNodeClick}
               onEdgeClick={onEdgeClick}
               onPaneClick={onPaneClick}
               nodeTypes={nodeTypes}
+              edgeTypes={flowEdgeTypes}
+              onNodeMouseEnter={(_, node) => setHoveredId(node.id)}
+              onNodeMouseLeave={() => setHoveredId(null)}
+              onEdgeMouseEnter={(_, edge) => setHoveredEdgeId(edge.id)}
+              onEdgeMouseLeave={() => setHoveredEdgeId(null)}
+              onNodeDragStart={() => setHoveredId(null)}
               attributionPosition="bottom-right"
               defaultViewport={{ x: 0, y: 0, zoom: 0.7 }}
               className="transition-colors duration-300"
             >
               <Background color={isDarkMode ? "#374151" : "#e2e8f0"} gap={16} />
+              <DiagramLanes />
+              {nodes.length > 0 && (
+                <Panel position="bottom-center">
+                  <DiagramLegend />
+                </Panel>
+              )}
               <Controls className="bg-white dark:bg-gray-800 shadow-md border border-gray-200 dark:border-gray-700 rounded-md fill-gray-600 dark:fill-gray-300" />
               <MiniMap
                 nodeStrokeColor={(n) => {
-                  if (n.data.type === "database") return "#3b82f6";
-                  if (n.data.type === "gateway") return "#a855f7";
+                  const k = kindOf(n.data.type, n.data.technology);
+                  if (k === "database" || k === "storage") return "#3b82f6";
+                  if (k === "gateway") return "#a855f7";
+                  if (k === "queue") return "#f97316";
+                  if (k === "external") return "#ec4899";
                   return "#22c55e";
                 }}
                 nodeColor={(n) => {
                   if (isDarkMode) return "#1f2937";
-                  if (n.data.type === "database") return "#eff6ff";
+                  const k = kindOf(n.data.type, n.data.technology);
+                  if (k === "database" || k === "storage") return "#eff6ff";
                   return "#fff";
                 }}
                 className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 shadow-md rounded-md"
@@ -1097,6 +1103,18 @@ const DiagramEditor = ({
               >
                 {nodes.length} Services • {edges.length} Connections
               </Panel>
+
+              {loadByNode && simulation && (
+                <Panel position="top-left">
+                  <LoadTestPanel
+                    simulation={simulation}
+                    rps={liveRps}
+                    onRpsChange={setLiveRps}
+                    visible={showLoad}
+                    onToggleVisible={() => setShowLoad((v) => !v)}
+                  />
+                </Panel>
+              )}
             </ReactFlow>
           </div>
 
@@ -1119,7 +1137,6 @@ const DiagramEditor = ({
                 onUpdateEdge={updateEdgeData}
                 onDeleteElement={onDeleteElement}
                 onClose={() => setIsPropertiesOpen(false)}
-                componentLibrary={componentLibrary}
               />
             </div>
           </div>
@@ -1249,7 +1266,8 @@ const DiagramEditor = ({
           </div>
         )}
       </div>
-    </ComponentLibraryContext.Provider>
+    </DiagramFxContext.Provider>
+    </SimulationOverlayContext.Provider>
   );
 };
 

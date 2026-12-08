@@ -683,3 +683,131 @@
   --gradient-core: linear-gradient(135deg, rgba(16, 185, 129, 0.95), rgba(45, 212, 191, 0.8));
 }
 
+/* ---------------------------------------------------------------------------
+ * Diagram motion (components/diagram)
+ * ------------------------------------------------------------------------- */
+
+/* Nodes rise in one after another when a design loads. */
+@keyframes node-enter {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+.node-enter {
+  animation: node-enter 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Components added by the latest change glow for a few seconds. */
+@keyframes node-new-glow {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(52, 211, 153, 0);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(52, 211, 153, 0.35), 0 0 28px 6px rgba(52, 211, 153, 0.35);
+  }
+}
+.node-new {
+  animation: node-enter 520ms cubic-bezier(0.22, 1, 0.36, 1) both,
+    node-new-glow 1.6s ease-in-out 600ms 4;
+}
+
+/* The simulated bottleneck breathes red. */
+@keyframes node-bottleneck {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.0), 0 0 12px 2px rgba(239, 68, 68, 0.25);
+  }
+  50% {
+    box-shadow: 0 0 0 4px rgba(239, 68, 68, 0.35), 0 0 30px 8px rgba(239, 68, 68, 0.35);
+  }
+}
+.node-bottleneck {
+  animation: node-bottleneck 1.8s ease-in-out infinite;
+}
+
+/* Hover spotlight: non-neighbours fade back. */
+.react-flow__node .node-dimmed {
+  opacity: 0.28;
+  filter: saturate(0.5);
+}
+
+/* While a snapshot is taken: final state, no moving parts. */
+.rf-snapshot .node-enter,
+.rf-snapshot .node-new,
+.rf-snapshot .node-bottleneck {
+  animation: none !important;
+}
+.rf-snapshot .flow-particle,
+.rf-snapshot .flow-glow {
+  display: none;
+}
+.rf-snapshot .flow-edge,
+.rf-snapshot .node-dimmed {
+  opacity: 1 !important;
+  filter: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .node-enter,
+  .node-new,
+  .node-bottleneck {
+    animation: none;
+  }
+  .flow-particle {
+    display: none;
+  }
+}
+
+/* Traffic dial on the diagram: the track is drawn underneath, only the thumb shows. */
+.load-dial::-webkit-slider-runnable-track {
+  background: transparent;
+  height: 1.25rem;
+}
+.load-dial::-moz-range-track {
+  background: transparent;
+}
+.load-dial::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  margin-top: 0.25rem;
+  height: 0.75rem;
+  width: 0.75rem;
+  border-radius: 9999px;
+  background: #fff;
+  border: 2px solid var(--dial-accent, #6366f1);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dial-accent, #6366f1) 25%, transparent);
+  transition: border-color 300ms ease, box-shadow 300ms ease;
+}
+.load-dial::-moz-range-thumb {
+  height: 0.75rem;
+  width: 0.75rem;
+  border-radius: 9999px;
+  background: #fff;
+  border: 2px solid var(--dial-accent, #6366f1);
+}
+.load-dial:focus-visible {
+  outline: none;
+}
+.load-dial:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--dial-accent, #6366f1) 45%, transparent);
+}
+
+/* Connection handles only when they can be used: on hover, selection or
+   while drawing a connection. Always-visible dots add noise to big designs. */
+.react-flow__node .react-flow__handle {
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+.react-flow__node:hover .react-flow__handle,
+.react-flow__node.selected .react-flow__handle,
+.react-flow__handle.connectingfrom,
+.react-flow__handle.connectingto,
+.react-flow__handle.valid {
+  opacity: 1;
+}
