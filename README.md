@@ -80,6 +80,13 @@ Helix doesn't just generate diagrams—it creates **complete, production-ready s
 
 ### 4. Load Simulation & Performance Analysis
 
+The simulator (`lib/sim/load-simulator.ts`) models the architecture as a graph of queues:
+traffic enters at the clients, flows along each connection, and every component has a
+technology-based capacity and service time. It reports the **max sustainable RPS**, the
+**bottleneck component** (highlighted in red on the canvas), per-component utilization,
+and avg/p95/p99 latency at a target RPS. Async consumers are modelled off the request path.
+Results are relative estimates for comparing designs, not a substitute for a load test.
+
 **Simulates:**
 
 - Various request-per-second (RPS) scenarios
@@ -417,11 +424,25 @@ _Example: A $10 contribution gives you 12,750 tokens!_
 
 3. **Set up environment variables:**
 
-   Create `.env.local` file:
+   Copy the template and fill in the values (every variable is documented there):
+
+   ```bash
+   cp .env.example .env.local
+   ```
+
+   The essentials:
 
    ```bash
    # Required
    GEMINI_API_KEY=your_gemini_api_key_here
+   JWT_SECRET=a_long_random_string   # required in production (openssl rand -base64 32)
+   AUTH_TOKEN_NAME=auth-token        # must match the session cookie name
+
+   # Optional: AI tuning
+   GEMINI_MODEL_FAST=gemini-2.5-flash-lite   # prompt analysis, code generation
+   GEMINI_MODEL_SMART=gemini-2.5-flash       # architecture design, evaluation
+   GEMINI_MODEL_CODE=gemini-2.5-flash-lite   # per-service code generation (defaults to FAST)
+   AI_MAX_REPAIR_ATTEMPTS=1                  # times the model may fix its own invalid output
 
    # Optional: Database (for persistence)
    DATABASE_URL=postgresql://user:password@localhost:5432/helix
@@ -489,6 +510,7 @@ For architecture persistence and advanced features:
 3. **Add environment variables:**
 
    - `GEMINI_API_KEY` (required)
+   - `JWT_SECRET` (required in production)
    - `DATABASE_URL` (optional)
    - `SENTRY_DSN` (optional)
 
@@ -793,3 +815,17 @@ MIT License - see LICENSE file for details
 
 _Built with ❤️ using Next.js, TypeScript, and Google Gemini AI_
 
+---
+
+## Testing & AI quality evals
+
+```bash
+pnpm test                 # unit tests (schema/graph validation, simulator, eval scoring)
+pnpm eval                 # generate all benchmark designs and score them (needs GEMINI_API_KEY)
+pnpm eval --models gemini-2.5-flash,gemini-2.5-pro --judge   # compare models, add LLM-judge scores
+pnpm eval --cases chat-app,ecommerce --runs 3                # focus on a few cases, repeat for variance
+```
+
+Benchmark prompts and their expectations live in `evals/architecture/cases.json`.
+Reports are written to `evals/architecture/results/` (git-ignored). Run the eval before and
+after any prompt or model change to see whether it actually helped.
