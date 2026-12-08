@@ -782,7 +782,7 @@ export function ArchitectPanel(props: ArchitectPanelProps) {
   const busy = isChatting || isOptimizing;
 
   return (
-    <div className="flex h-full min-h-[28rem] flex-col overflow-hidden rounded-xl border border-slate-800/50 bg-slate-900/50 shadow-2xl backdrop-blur-xl">
+    <div className="flex h-full min-h-[18rem] flex-col overflow-hidden rounded-xl border border-slate-800/50 bg-slate-900/50 shadow-2xl backdrop-blur-xl">
       {/* Header */}
       <div className="flex items-center justify-between gap-2 border-b border-slate-800/60 px-3 py-2.5">
         <div className="flex min-w-0 items-center gap-2">

@@ -1316,7 +1316,8 @@ export default function Home() {
 
       <main className="relative container mx-auto px-1 py-2 flex-1 overflow-hidden">
         <div className="grid grid-cols-1 md:grid-cols-12 gap-2 h-full overflow-hidden">
-          <div className="md:col-span-4 lg:col-span-3 flex flex-col min-h-0 max-h-full">
+          {/* Scrolls only on very short screens, so the chat input stays reachable. */}
+          <div className="md:col-span-4 lg:col-span-3 flex flex-col min-h-0 max-h-full overflow-y-auto custom-scrollbar">
             <div className="flex flex-col gap-3 flex-1 min-h-0">
               {/* Past Projects Section */}
               {(isLoadingPastProjects || pastProjects.length > 0) && (
@@ -1524,7 +1525,7 @@ export default function Home() {
               <div className="flex-1 min-h-0 overflow-hidden">
                 <TabsContent value="design" className="h-full mt-0">
                   <Card className="border-slate-800/50 bg-slate-900/30 backdrop-blur-xl shadow-2xl h-full relative">
-                    <CardContent className="h-[calc(100vh-8rem)] px-0 pb-0 pt-0">
+                    <CardContent className="h-full px-0 pb-0 pt-0">
                       <div className="flex h-full flex-col">
                         <div className="flex-1 overflow-hidden rounded-2xl border border-slate-800/60 bg-slate-950/60">
                           <ErrorBoundary
@@ -1548,14 +1549,7 @@ export default function Home() {
                         </div>
                       </div>
                     </CardContent>
-                    {isLoadingCodeTemplates && (
-                      <div className="absolute inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-slate-950/50 backdrop-blur-sm border border-slate-800/50 rounded-lg">
-                        <Loader2 className="w-6 h-6 animate-spin text-blue-400" />
-                        <div className="text-sm text-slate-300">
-                          Loading saved code templates...
-                        </div>
-                      </div>
-                    )}
+                    {/* Saved code loads in the background; only the Code tab waits for it. */}
                   </Card>
                 </TabsContent>
 
@@ -1564,8 +1558,8 @@ export default function Home() {
                     value="code"
                     className="h-full mt-0 overflow-hidden"
                   >
-                    <Card className="border-slate-800/50 bg-slate-900/30 backdrop-blur-xl shadow-2xl h-full relative">
-                      <CardHeader>
+                    <Card className="border-slate-800/50 bg-slate-900/30 backdrop-blur-xl shadow-2xl h-full relative flex flex-col overflow-hidden">
+                      <CardHeader className="shrink-0">
                         <div className="flex items-start justify-between gap-4">
                           <div>
                             <CardTitle className="text-slate-100 flex items-center gap-2">
@@ -1634,7 +1628,7 @@ export default function Home() {
                           </div>
                         </div>
                       </CardHeader>
-                      <CardContent className="h-[calc(100vh-14rem)] overflow-y-auto custom-scrollbar">
+                      <CardContent className="flex-1 min-h-0 overflow-y-auto custom-scrollbar">
                         {isGeneratingCode && codeProgress && (
                           <div className="mb-6">
                             <CodeGenProgress progress={codeProgress} />

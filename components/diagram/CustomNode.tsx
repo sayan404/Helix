@@ -1,8 +1,9 @@
 import React, { memo, useMemo, useContext, createContext } from 'react';
 import { Handle, Position, NodeProps } from 'reactflow';
-import { Cpu } from 'lucide-react';
+import { Copy as Layers, Cpu } from 'lucide-react';
 import { twMerge } from 'tailwind-merge';
 import { getComponentDef, getComponentIcon, getThemeStyles } from './utils/componentHelpers';
+import { DiagramFxContext } from './FlowEdge';
 
 export const ComponentLibraryContext = createContext<any[]>([]);
 
@@ -51,6 +52,10 @@ interface CustomNodeProps extends NodeProps {
 const CustomNode = ({ id, data, selected }: CustomNodeProps) => {
   const componentLibrary = useComponentLibrary();
   const load = useContext(SimulationOverlayContext)?.get(id);
+  const { focusIds } = useContext(DiagramFxContext);
+  const dimmed = !!focusIds && !focusIds.has(id);
+  const enterDelay = Number(data.__enterDelay) || 0;
+  const replicas = Number(data.replicas);
   // Dynamic lookup of component definition and styles
   const { def, styles, Icon } = useMemo(() => {
     const def = getComponentDef(data.type, componentLibrary) || { icon: 'Server', colorTheme: 'green', label: 'Unknown' };
@@ -61,8 +66,16 @@ const CustomNode = ({ id, data, selected }: CustomNodeProps) => {
 
   return (
     <div
+      style={{
+        // Entrance stagger; the "new" glow starts once the node has landed.
+        animationDelay: data.__isNew
+          ? `${enterDelay}ms, ${enterDelay + 600}ms`
+          : `${enterDelay}ms`,
+      }}
       className={twMerge(
-        "px-4 py-3 shadow-md rounded-lg border-2 w-[220px] transition-all duration-200 group relative",
+        "px-4 py-3 shadow-md rounded-lg border-2 w-[220px] transition-[opacity,filter,box-shadow,border-color] duration-200 group relative hover:shadow-xl",
+        data.__isNew ? "node-new" : "node-enter",
+        dimmed && "node-dimmed",
         styles.border,
         styles.bg,
         styles.shadow,
@@ -70,11 +83,16 @@ const CustomNode = ({ id, data, selected }: CustomNodeProps) => {
           ? "ring-2 ring-offset-2 ring-indigo-500 shadow-xl dark:ring-offset-gray-900" 
           : "border-opacity-60 hover:border-opacity-100 dark:border-opacity-60 dark:hover:border-opacity-100",
         load?.isBottleneck && !selected
-          ? "ring-2 ring-offset-2 ring-red-500 dark:ring-offset-gray-900"
+          ? "ring-2 ring-offset-2 ring-red-500 dark:ring-offset-gray-900 node-bottleneck"
           : ""
       )}
     >
       {load && <LoadBadge load={load} />}
+      {data.__isNew && (
+        <div className="absolute -top-3 left-3 rounded-full bg-emerald-500 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white shadow-md shadow-emerald-500/40">
+          New
+        </div>
+      )}
       {/* Top Handle (Target) */}
       <Handle 
         id="target-top" 
@@ -115,8 +133,16 @@ const CustomNode = ({ id, data, selected }: CustomNodeProps) => {
       </div>
       
       <div className="mt-1 text-xs text-gray-500 dark:text-gray-400 flex items-center gap-1">
-        <Cpu className="w-3 h-3" />
+        <Cpu className="w-3 h-3 shrink-0" />
         <span className="truncate">{data.technology}</span>
+        {Number.isInteger(replicas) && replicas > 1 && (
+          <span
+            className="ml-auto inline-flex shrink-0 items-center gap-0.5 rounded-md bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-600 ring-1 ring-indigo-500/30 dark:text-indigo-300"
+            title={`${replicas} instances`}
+          >
+            <Layers className="h-2.5 w-2.5" />×{replicas}
+          </span>
+        )}
       </div>
 
       {/* Bottom Handle (Source) */}
