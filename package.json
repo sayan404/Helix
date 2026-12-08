@@ -12,7 +12,7 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "db:push": "drizzle-kit push",
-    "db:baseline": "node ./scripts/drizzle.config.js"
+    "db:baseline": "node ./scripts/db-baseline.mjs"
   },
   "dependencies": {
     "@google/genai": "^3.8.0",
