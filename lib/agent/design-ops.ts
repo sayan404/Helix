@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { ArchitectureBlueprint, SystemNode } from "../types";
 import {
   CONNECTION_TYPES,
+  MAX_REPLICAS,
   SERVICE_TYPES,
   validateArchitectureGraph,
 } from "../ai/architecture-schema.ts";
@@ -11,7 +12,7 @@ import {
  * A batch is all-or-nothing: if the result has graph errors, nothing changes.
  */
 
-export const MAX_REPLICAS = 50;
+export { MAX_REPLICAS };
 
 const id = z.string().min(1).max(64).regex(/^[a-z0-9][a-z0-9-]*$/, "ids are lowercase-hyphenated");
 
@@ -210,5 +211,68 @@ export function applyDesignOps(
   }
 
   if (errors.length) return { ok: false, architecture: arch, errors, applied: [] };
-  return { ok: true, architecture: next, errors: [], applied };
+  return { ok: true, architecture: withDocs(arch, next), errors: [], applied };
+}
+
+const ROLE: Partial<Record<SystemNode["type"], string>> = {
+  service: "Handles part of the application's request processing.",
+  database: "Stores data for the components that connect to it.",
+  cache: "Keeps hot data in memory so repeated reads skip the slower store behind it.",
+  queue: "Buffers work asynchronously so producers are not blocked by slow consumers.",
+  gateway: "Single entry point that routes, authenticates and rate-limits API traffic.",
+  cdn: "Serves static and cacheable content from edge locations close to users.",
+  "load-balancer": "Spreads incoming traffic across the instances behind it.",
+};
+
+/** Plain-language doc for a component the agent added, from its place in the graph. */
+function describeAdded(s: SystemNode, arch: ArchitectureBlueprint): string {
+  const name = (i: string) => arch.services.find((x) => x.id === i)?.name || i;
+  const from = arch.connections.filter((c) => c.target === s.id).map((c) => name(c.source));
+  const to = arch.connections.filter((c) => c.source === s.id).map((c) => name(c.target));
+  return [
+    s.description || `${s.name} (${s.technology || s.type}). ${ROLE[s.type] || ""}`.trim(),
+    from.length ? `Receives traffic from ${from.join(", ")}.` : "",
+    to.length ? `Calls ${to.join(", ")}.` : "",
+    "Added by the performance optimizer.",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+/**
+ * Keep workflow_documentation in step with the graph: document components the
+ * agent added (the code generator and exports read these docs), and drop docs
+ * and workflow steps for components it removed.
+ */
+function withDocs(before: ArchitectureBlueprint, next: ArchitectureBlueprint): ArchitectureBlueprint {
+  const ids = new Set(next.services.map((s) => s.id));
+  const oldIds = new Set(before.services.map((s) => s.id));
+  const added = next.services.filter((s) => !oldIds.has(s.id));
+  const removed = before.services.some((s) => !ids.has(s.id));
+  if (!added.length && !removed) return next;
+
+  const services = next.services.map((s) =>
+    oldIds.has(s.id) || s.description ? s : { ...s, description: describeAdded(s, next) }
+  );
+  const doc = next.workflow_documentation;
+  // Nothing to prune and nothing to add: don't invent an empty doc (a save
+  // would then overwrite the docs stored for this design).
+  if (!doc && !added.length) return next;
+  const documented = new Set((doc?.components || []).map((c) => c.id));
+  return {
+    ...next,
+    services,
+    workflow_documentation: {
+      components: [
+        ...(doc?.components || []).filter((c) => ids.has(c.id)),
+        ...added
+          .filter((s) => !documented.has(s.id))
+          .map((s) => ({ id: s.id, name: s.name, description: describeAdded(s, next), endpoints: [] })),
+      ],
+      workflows: (doc?.workflows || []).map((wf) => ({
+        ...wf,
+        steps: wf.steps.filter((st) => ids.has(st.component)),
+      })),
+    },
+  };
 }

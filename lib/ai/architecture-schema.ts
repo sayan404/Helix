@@ -23,6 +23,9 @@ export const SERVICE_TYPES = [
 
 export const CONNECTION_TYPES = ["sync", "async", "pub-sub"] as const;
 
+/** Upper bound for a component's explicit instance count. */
+export const MAX_REPLICAS = 50;
+
 export const SCALING_MODELS = ["horizontal", "vertical", "hybrid"] as const;
 
 // Endpoint request/response blocks are free-form descriptive text for the
@@ -35,6 +38,10 @@ const ServiceSchema = z.object({
   type: z.enum(SERVICE_TYPES),
   technology: z.string().optional(),
   description: z.string().optional(),
+  // Explicit instance count (e.g. set by the optimizer). Must survive
+  // validation, or every chat iteration silently resets scaling. An
+  // out-of-range value is dropped instead of failing the whole design.
+  replicas: z.number().int().min(1).max(MAX_REPLICAS).optional().catch(undefined),
 });
 
 const ConnectionSchema = z.object({
@@ -164,6 +171,12 @@ export const ARCHITECTURE_JSON_SCHEMA = {
           type: { type: "string", enum: [...SERVICE_TYPES] },
           technology: str,
           description: str,
+          replicas: {
+            type: "integer",
+            minimum: 1,
+            maximum: MAX_REPLICAS,
+            description: "Optional explicit instance count; keep the existing value when iterating",
+          },
         },
         required: ["id", "name", "type", "technology", "description"],
       },
@@ -441,4 +454,25 @@ export function sanitizeArchitecture(arch: ArchitectureOutput): ArchitectureOutp
   });
 
   return { ...arch, services, connections };
+}
+
+/**
+ * When iterating on a design, keep replica counts the model left out.
+ * Models routinely drop optional fields they were not asked about, which would
+ * silently undo scaling chosen by the optimizer or the user. A value the model
+ * did output (including a deliberate change) always wins.
+ */
+export function carryOverReplicas<T extends { services: Array<{ id: string; replicas?: number }> }>(
+  next: T,
+  previous?: { services?: Array<{ id: string; replicas?: number }> }
+): T {
+  const before = new Map((previous?.services || []).map((s) => [s.id, s.replicas]));
+  if (!(previous?.services || []).some((s) => s.replicas)) return next;
+  return {
+    ...next,
+    services: next.services.map((s) => {
+      const r = before.get(s.id);
+      return s.replicas == null && r ? { ...s, replicas: r } : s;
+    }),
+  };
 }

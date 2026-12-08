@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   ArchitectureOutputSchema,
+  carryOverReplicas,
   checkArchitectureText,
   parseModelJson,
   sanitizeArchitecture,
@@ -130,4 +131,33 @@ test("sanitize drops only broken edges and duplicate services", () => {
 test("parseModelJson throws on garbage", () => {
   assert.throws(() => parseModelJson("not json"));
   assert.throws(() => parseModelJson(undefined));
+});
+
+test("replica counts survive validation; out-of-range ones are dropped, not fatal", () => {
+  const arch = structuredClone(valid);
+  (arch.services[1] as Record<string, unknown>).replicas = 6;
+  (arch.services[2] as Record<string, unknown>).replicas = 999;
+  const r = checkArchitectureText(JSON.stringify(arch));
+  assert.equal(r.ok, true);
+  if (r.ok) {
+    assert.equal(r.data.services[1].replicas, 6);
+    assert.equal(r.data.services[2].replicas, undefined);
+  }
+});
+
+test("carryOverReplicas keeps scaling the model left out, but not over its own choice", () => {
+  const before = { services: [{ id: "api", replicas: 6 }, { id: "db", replicas: 2 }, { id: "gone", replicas: 3 }] };
+  const next = {
+    services: [
+      { id: "api", name: "API" },
+      { id: "db", name: "DB", replicas: 4 },
+      { id: "new", name: "New" },
+    ],
+  };
+  assert.deepEqual(carryOverReplicas(next, before).services, [
+    { id: "api", name: "API", replicas: 6 },
+    { id: "db", name: "DB", replicas: 4 },
+    { id: "new", name: "New" },
+  ]);
+  assert.equal(carryOverReplicas(next, undefined), next);
 });

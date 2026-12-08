@@ -15,6 +15,7 @@ import {
   CodeFilesSchema,
   PROMPT_ANALYSIS_JSON_SCHEMA,
   PromptAnalysisSchema,
+  carryOverReplicas,
   checkArchitectureText,
   parseModelJson,
   sanitizeArchitecture,
@@ -573,7 +574,8 @@ Your task is to:
 - Apply the user's new request as modifications/enhancements to the existing design
 - Preserve relevant parts of the existing architecture that should remain unchanged
 - Update or add services, connections, and patterns as requested
-- Maintain consistency with the existing design where appropriate`;
+- Maintain consistency with the existing design where appropriate
+- Keep each existing component's "id" and its "replicas" value (if set) unless the request is about changing that component's scale`;
   }
 
   systemPrompt += `
@@ -678,6 +680,7 @@ ${
    - Describe the complete flow with all edge cases and error scenarios
 - The product_description should be comprehensive and explain what the system does, its value proposition, and key features
 - The workflow_documentation should include all major user flows and system interactions with DETAILED step-by-step descriptions
+- A service may carry an optional integer "replicas" (instance count). Omit it on new components unless the user asks for a specific scale; when iterating, keep any value the current architecture has.
 - CRITICAL: All descriptions must be DETAILED and COMPREHENSIVE to enable smooth code generation. Include enough context, business logic, validation rules, error handling, and technical specifications for an AI agent to generate production-ready code.
 ${
   componentType === "frontend-only"
@@ -720,7 +723,7 @@ Return ONLY the JSON.`;
 
     if (check.ok) {
       return {
-        architecture: check.data,
+        architecture: carryOverReplicas(check.data, existingArchitecture),
         tokenUsage: usage,
         validation: {
           warnings: check.report.warnings,
@@ -734,7 +737,7 @@ Return ONLY the JSON.`;
     // than failing the whole request (and wasting the user's tokens).
     if (check.data) {
       return {
-        architecture: sanitizeArchitecture(check.data),
+        architecture: carryOverReplicas(sanitizeArchitecture(check.data), existingArchitecture),
         tokenUsage: usage,
         validation: {
           warnings: check.report?.warnings ?? [],

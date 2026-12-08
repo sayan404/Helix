@@ -597,6 +597,8 @@ const DiagramEditor = ({
         type: node.data.type as any,
         technology: node.data.technology,
         description: node.data.description,
+        // Keep scaling set by the optimizer or a previous iteration.
+        ...(node.data.replicas ? { replicas: node.data.replicas } : {}),
       }));
 
       const connections = edges.map((edge) => ({
@@ -670,6 +672,7 @@ const DiagramEditor = ({
         type: node.data.type as any,
         technology: node.data.technology || undefined,
         description: node.data.description || undefined,
+        ...(node.data.replicas ? { replicas: node.data.replicas } : {}),
       }));
 
       const connections = edges.map((edge) => ({
@@ -731,6 +734,7 @@ const DiagramEditor = ({
           type: service.type,
           technology: service.technology,
           description: service.description,
+          ...(service.replicas ? { replicas: service.replicas } : {}),
         })),
 
         // Component Connections

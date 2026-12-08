@@ -72,6 +72,48 @@ test("removing a component also removes its connections", () => {
   assert.equal(r.architecture.connections.some((c) => c.target === "worker"), false);
 });
 
+test("added components get docs; removed ones lose their docs and workflow steps", () => {
+  const documented: ArchitectureBlueprint = {
+    ...base,
+    workflow_documentation: {
+      components: [{ id: "api", name: "API", description: "The API", endpoints: [] }],
+      workflows: [
+        {
+          name: "Read",
+          description: "",
+          steps: [
+            { component: "api", action: "GET", description: "" },
+            { component: "worker", action: "job", description: "" },
+          ],
+        },
+      ],
+    },
+  };
+  const added = applyDesignOps(documented, [
+    { op: "add_component", id: "redis", name: "Redis", type: "cache", technology: "Redis" },
+    { op: "add_connection", source: "api", target: "redis", connection_type: "sync" },
+  ]).architecture;
+  const doc = added.workflow_documentation!.components.find((c) => c.id === "redis");
+  assert.ok(doc, "new component is documented");
+  assert.match(doc!.description, /Receives traffic from API/);
+  assert.match(added.services.find((s) => s.id === "redis")!.description!, /Redis/);
+  // Existing docs are untouched.
+  assert.equal(added.workflow_documentation!.components[0].description, "The API");
+
+  const withWorker = applyDesignOps(added, [
+    { op: "add_component", id: "worker", name: "Worker", type: "service", technology: "Go", description: "Runs jobs" },
+    { op: "add_connection", source: "api", target: "worker", connection_type: "async" },
+  ]).architecture;
+  const removed = applyDesignOps(withWorker, [{ op: "remove_component", id: "worker" }]).architecture;
+  assert.equal(removed.workflow_documentation!.components.some((c) => c.id === "worker"), false);
+  assert.deepEqual(removed.workflow_documentation!.workflows[0].steps.map((s) => s.component), ["api"]);
+});
+
+test("scaling alone leaves docs as they were (no empty doc invented)", () => {
+  const r = applyDesignOps(base, [{ op: "set_replicas", id: "api", replicas: 4 }]);
+  assert.equal(r.architecture.workflow_documentation, undefined);
+});
+
 // ---------------------------------------------------------------- agent loop
 
 /** A fake model that replays scripted tool calls and records what it saw. */

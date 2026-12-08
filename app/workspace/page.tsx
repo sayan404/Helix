@@ -128,6 +128,11 @@ export default function Home() {
   const [chatMode, setChatMode] = useState<ChatMode>("generate");
   const [isOptimizing, setIsOptimizing] = useState(false);
   const [activeTab, setActiveTab] = useState("design");
+  // Code is generated per backend "service" component.
+  const hasCodeServices = !!architecture?.services?.some((s) => s.type === "service");
+  useEffect(() => {
+    if (!hasCodeServices && activeTab === "code") setActiveTab("design");
+  }, [hasCodeServices, activeTab]);
   const [focusRequest, setFocusRequest] = useState<{ id: string; nonce: number } | null>(null);
   const [isChatting, setIsChatting] = useState(false);
   const [currentUser, setCurrentUser] = useState<{
@@ -735,6 +740,9 @@ export default function Home() {
       ...architecture,
       services: run.result.architecture.services,
       connections: run.result.architecture.connections,
+      // The agent documents components it adds and prunes ones it removes.
+      workflow_documentation:
+        run.result.architecture.workflow_documentation ?? architecture.workflow_documentation,
       updated_at: new Date().toISOString(),
     };
     setArchitecture(next);
@@ -946,6 +954,14 @@ export default function Home() {
               ? `Failed services: ${details}${retryHint}`
               : "All services generated successfully!",
           variant: failures.length > 0 ? "destructive" : "success",
+        });
+      } else if (templates.length) {
+        toast({
+          title: "Code generated",
+          description: `Boilerplate for ${templates.length} service${
+            templates.length === 1 ? "" : "s"
+          } is in the Code tab.`,
+          variant: "success",
         });
       }
     } catch (error) {
@@ -1467,14 +1483,14 @@ export default function Home() {
                   >
                     Design
                   </TabsTrigger>
-                  {/* {!isFrontendOnly(architecture) && (
+                  {hasCodeServices && (
                     <TabsTrigger
                       value="code"
                       className="data-[state=active]:bg-blue-600 data-[state=active]:text-white"
                     >
                       Code
                     </TabsTrigger>
-                  )} */}
+                  )}
                   <TabsTrigger
                     value="simulation"
                     className="data-[state=active]:bg-blue-600 data-[state=active]:text-white"
@@ -1522,7 +1538,7 @@ export default function Home() {
                   </Card>
                 </TabsContent>
 
-                {/* {!isFrontendOnly(architecture) && (
+                {hasCodeServices && (
                   <TabsContent
                     value="code"
                     className="h-full mt-0 overflow-hidden"
@@ -1736,7 +1752,7 @@ export default function Home() {
                       )}
                     </Card>
                   </TabsContent>
-                )} */}
+                )}
 
                 <TabsContent
                   value="simulation"
