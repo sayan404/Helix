@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState, useRef } from "react";
+import React, { useCallback, useEffect, useMemo, useState, useRef } from "react";
 import ReactFlow, {
   MiniMap,
   Controls,
@@ -45,7 +45,11 @@ import {
 import { ScalabilityMetrics, CodeTemplate } from "@/lib/types";
 import { useToast } from "@/components/ui/use-toast";
 
-import CustomNode, { ComponentLibraryContext } from "./CustomNode";
+import CustomNode, {
+  ComponentLibraryContext,
+  SimulationOverlayContext,
+  type NodeLoad,
+} from "./CustomNode";
 import { Sidebar } from "./Sidebar";
 import { PropertiesPanel } from "./PropertiesPanel";
 import { getLayoutedElements } from "./utils/layout";
@@ -65,6 +69,8 @@ interface DiagramEditorProps {
   onExport?: (arch: ArchitectureBlueprint) => Promise<void>;
   isSimulating?: boolean;
   isGeneratingCode?: boolean;
+  /** Last load-simulation result, shown as a per-node overlay. */
+  simulation?: ScalabilityMetrics | null;
 }
 
 const DiagramEditor = ({
@@ -76,8 +82,29 @@ const DiagramEditor = ({
   onExport,
   isSimulating = false,
   isGeneratingCode = false,
+  simulation = null,
 }: DiagramEditorProps) => {
   const { toast } = useToast();
+
+  // Load overlay from the last simulation.
+  const [showLoad, setShowLoad] = useState(true);
+  useEffect(() => {
+    if (simulation) setShowLoad(true);
+  }, [simulation]);
+  const loadByNode = useMemo(() => {
+    if (!simulation?.nodes?.length) return null;
+    const map = new Map<string, NodeLoad>();
+    for (const n of simulation.nodes) {
+      map.set(n.id, {
+        utilization: n.utilization,
+        loadRps: n.load_rps,
+        status: n.status,
+        isBottleneck: simulation.bottleneck?.id === n.id,
+        onRequestPath: n.on_request_path,
+      });
+    }
+    return map;
+  }, [simulation]);
   // Dark Mode State
   const [isDarkMode, setIsDarkMode] = useState(() => {
     if (typeof window !== "undefined") {
@@ -915,6 +942,7 @@ const DiagramEditor = ({
 
   return (
     <ComponentLibraryContext.Provider value={componentLibrary}>
+    <SimulationOverlayContext.Provider value={showLoad ? loadByNode : null}>
       <div className="flex h-full w-full overflow-hidden bg-gray-50 dark:bg-gray-900 transition-colors duration-300">
         {/* Header / Toolbar */}
         <div className="absolute top-0 left-0 right-0 h-14 bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 z-50 flex items-center justify-between px-4 shadow-sm transition-colors duration-300">
@@ -1097,6 +1125,35 @@ const DiagramEditor = ({
               >
                 {nodes.length} Services • {edges.length} Connections
               </Panel>
+
+              {loadByNode && simulation && (
+                <Panel
+                  position="top-left"
+                  className="bg-white/90 dark:bg-gray-800/90 backdrop-blur-sm px-3 py-2 rounded-lg border border-gray-200 dark:border-gray-700 shadow-sm text-xs text-gray-600 dark:text-gray-300 max-w-xs"
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="font-semibold">
+                      Load at {simulation.target_rps?.toLocaleString()} RPS
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowLoad((v) => !v)}
+                      className="text-indigo-600 dark:text-indigo-400 hover:underline"
+                    >
+                      {showLoad ? "Hide" : "Show"}
+                    </button>
+                  </div>
+                  {showLoad && simulation.bottleneck && (
+                    <div className="mt-1">
+                      Bottleneck:{" "}
+                      <span className="font-semibold text-red-600 dark:text-red-400">
+                        {simulation.bottleneck.name}
+                      </span>{" "}
+                      (saturates at {simulation.max_rps.toLocaleString()} RPS)
+                    </div>
+                  )}
+                </Panel>
+              )}
             </ReactFlow>
           </div>
 
@@ -1249,6 +1306,7 @@ const DiagramEditor = ({
           </div>
         )}
       </div>
+    </SimulationOverlayContext.Provider>
     </ComponentLibraryContext.Provider>
   );
 };

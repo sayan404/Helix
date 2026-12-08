@@ -51,6 +51,14 @@ import { LoadSimulationChart } from "@/components/LoadSimulationChart";
 import { useRouter } from "next/navigation";
 import { useToast } from "@/components/ui/use-toast";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { Input } from "@/components/ui/input";
+
+const LOAD_BAR_COLORS: Record<string, string> = {
+  ok: "bg-emerald-500",
+  warm: "bg-amber-400",
+  hot: "bg-orange-500",
+  saturated: "bg-red-500",
+};
 
 type ChatMode = "generate" | "evaluate";
 
@@ -95,6 +103,7 @@ export default function Home() {
   const [codeTemplates, setCodeTemplates] = useState<CodeTemplate[]>([]);
   const [isLoadingCodeTemplates, setIsLoadingCodeTemplates] = useState(false);
   const [isSimulating, setIsSimulating] = useState(false);
+  const [simTargetRps, setSimTargetRps] = useState("");
   const [isGeneratingCode, setIsGeneratingCode] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [chatInput, setChatInput] = useState("");
@@ -589,7 +598,12 @@ export default function Home() {
 
     setIsSimulating(true);
     try {
-      const response = await fetch("/api/simulate", {
+      const target = Number(simTargetRps);
+      const query =
+        Number.isFinite(target) && target > 0
+          ? `?targetRps=${Math.round(target)}`
+          : "";
+      const response = await fetch(`/api/simulate${query}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include", // Include cookies
@@ -641,7 +655,18 @@ export default function Home() {
             serviceName: s.name,
             serviceType: s.type,
             technology: s.technology,
+            serviceId: s.id,
           })),
+          // Context for designs that haven't been saved yet.
+          architecture: architectureId
+            ? undefined
+            : {
+                services: architecture.services,
+                connections: architecture.connections,
+                summary: architecture.summary,
+                product_description: architecture.product_description,
+                workflow_documentation: architecture.workflow_documentation,
+              },
         }),
       });
 
@@ -1438,6 +1463,7 @@ export default function Home() {
                               onExport={handleExport}
                               isSimulating={isSimulating}
                               isGeneratingCode={isGeneratingCode}
+                              simulation={scalabilityMetrics}
                             />
                           </ErrorBoundary>
                         </div>
@@ -1762,12 +1788,16 @@ export default function Home() {
                             </div>
                           </CardHeader>
                           <CardContent>
-                            {scalabilityMetrics ? (
+                            {scalabilityMetrics?.note ? (
+                              <p className="text-sm text-slate-400">
+                                {scalabilityMetrics.note}
+                              </p>
+                            ) : scalabilityMetrics ? (
                               <div className="space-y-4">
                                 <div className="grid grid-cols-2 gap-4">
                                   <div>
                                     <p className="text-xs text-slate-500">
-                                      Max RPS
+                                      Max sustainable RPS
                                     </p>
                                     <p className="text-xl font-bold text-blue-400">
                                       {scalabilityMetrics.max_rps.toLocaleString()}
@@ -1775,30 +1805,87 @@ export default function Home() {
                                   </div>
                                   <div>
                                     <p className="text-xs text-slate-500">
-                                      Avg Latency
+                                      Latency at{" "}
+                                      {scalabilityMetrics.target_rps?.toLocaleString()}{" "}
+                                      RPS (avg / p95 / p99)
                                     </p>
                                     <p className="text-xl font-bold text-blue-400">
-                                      {scalabilityMetrics.avg_latency_ms}ms
+                                      {scalabilityMetrics.avg_latency_ms}
+                                      <span className="text-sm text-slate-400">
+                                        {" "}
+                                        / {scalabilityMetrics.p95_latency_ms} /{" "}
+                                        {scalabilityMetrics.p99_latency_ms} ms
+                                      </span>
                                     </p>
                                   </div>
                                 </div>
+                                {typeof scalabilityMetrics.success_rate ===
+                                  "number" &&
+                                  scalabilityMetrics.success_rate < 1 && (
+                                    <p className="text-xs text-red-300">
+                                      Only{" "}
+                                      {Math.round(
+                                        scalabilityMetrics.success_rate * 100
+                                      )}
+                                      % of requests succeed at this load.
+                                    </p>
+                                  )}
+                                {scalabilityMetrics.bottleneck && (
+                                  <div className="rounded-md border border-red-500/30 bg-red-500/10 p-3">
+                                    <p className="text-sm font-semibold text-red-300">
+                                      Bottleneck:{" "}
+                                      {scalabilityMetrics.bottleneck.name}
+                                    </p>
+                                    <p className="mt-1 text-xs text-slate-300">
+                                      {scalabilityMetrics.bottleneck.suggestion}
+                                    </p>
+                                  </div>
+                                )}
                               </div>
                             ) : (
-                              <div className="text-center py-8 text-slate-500">
-                                <p>Run simulation to see metrics.</p>
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  onClick={handleSimulate}
-                                  disabled={!architecture || isSimulating}
-                                  className="mt-4 border-slate-700 hover:bg-slate-800 hover:text-slate-200"
-                                >
-                                  {isSimulating
-                                    ? "Simulating..."
-                                    : "Run Simulation"}
-                                </Button>
-                              </div>
+                              <p className="text-center py-4 text-sm text-slate-500">
+                                Run a simulation to find where this design
+                                saturates first.
+                              </p>
                             )}
+                            <div className="mt-4 flex items-end gap-2">
+                              <div className="flex-1">
+                                <label
+                                  htmlFor="sim-target-rps"
+                                  className="text-xs text-slate-500"
+                                >
+                                  Target RPS (optional)
+                                </label>
+                                <Input
+                                  id="sim-target-rps"
+                                  type="number"
+                                  min={1}
+                                  inputMode="numeric"
+                                  placeholder="60% of max"
+                                  value={simTargetRps}
+                                  onChange={(e) =>
+                                    setSimTargetRps(e.target.value)
+                                  }
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter") handleSimulate();
+                                  }}
+                                  className="mt-1 h-8 border-slate-700 bg-slate-900 text-slate-200"
+                                />
+                              </div>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => handleSimulate()}
+                                disabled={!architecture || isSimulating}
+                                className="border-slate-700 hover:bg-slate-800 hover:text-slate-200"
+                              >
+                                {isSimulating
+                                  ? "Simulating..."
+                                  : scalabilityMetrics
+                                  ? "Re-run"
+                                  : "Run Simulation"}
+                              </Button>
+                            </div>
                           </CardContent>
                         </Card>
                       </div>
@@ -1834,6 +1921,106 @@ export default function Home() {
                           </div>
                         </CardContent>
                       </Card>
+
+                      {/* Per-component load */}
+                      {!!scalabilityMetrics?.nodes?.length && (
+                        <Card className="border-slate-800/50 bg-slate-950/50">
+                          <CardHeader>
+                            <CardTitle className="text-base text-slate-200">
+                              Component Load at{" "}
+                              {scalabilityMetrics.target_rps?.toLocaleString()}{" "}
+                              RPS
+                            </CardTitle>
+                          </CardHeader>
+                          <CardContent className="space-y-3">
+                            <div className="overflow-x-auto">
+                              <table className="w-full text-sm">
+                                <thead>
+                                  <tr className="text-left text-xs text-slate-500">
+                                    <th className="pb-2 font-medium">Component</th>
+                                    <th className="pb-2 font-medium">Capacity</th>
+                                    <th className="pb-2 font-medium">Load</th>
+                                    <th className="pb-2 font-medium w-1/4">
+                                      Utilization
+                                    </th>
+                                    <th className="pb-2 font-medium text-right">
+                                      Time
+                                    </th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-800/60">
+                                  {scalabilityMetrics.nodes.map((n) => (
+                                    <tr key={n.id} className="text-slate-300">
+                                      <td className="py-2 pr-3">
+                                        <div className="font-medium text-slate-200">
+                                          {n.name}
+                                          {scalabilityMetrics.bottleneck?.id ===
+                                            n.id && (
+                                            <span className="ml-2 rounded bg-red-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-red-300">
+                                              BOTTLENECK
+                                            </span>
+                                          )}
+                                          {!n.on_request_path && (
+                                            <span className="ml-2 rounded bg-slate-700/60 px-1.5 py-0.5 text-[10px] text-slate-300">
+                                              async
+                                            </span>
+                                          )}
+                                        </div>
+                                        <div className="text-xs text-slate-500">
+                                          {n.instances} × {n.model}
+                                        </div>
+                                      </td>
+                                      <td className="py-2 pr-3 tabular-nums">
+                                        {n.capacity_rps.toLocaleString()}/s
+                                      </td>
+                                      <td className="py-2 pr-3 tabular-nums">
+                                        {n.load_rps.toLocaleString()}/s
+                                      </td>
+                                      <td className="py-2 pr-3">
+                                        <div className="flex items-center gap-2">
+                                          <div className="h-2 flex-1 rounded-full bg-slate-800">
+                                            <div
+                                              className={`h-2 rounded-full ${
+                                                LOAD_BAR_COLORS[n.status]
+                                              }`}
+                                              style={{
+                                                width: `${Math.min(
+                                                  100,
+                                                  n.utilization * 100
+                                                )}%`,
+                                              }}
+                                            />
+                                          </div>
+                                          <span className="w-12 text-right text-xs tabular-nums">
+                                            {Math.round(n.utilization * 100)}%
+                                          </span>
+                                        </div>
+                                      </td>
+                                      <td className="py-2 text-right tabular-nums">
+                                        {n.latency_ms >= 5000
+                                          ? "timeout"
+                                          : `${n.latency_ms} ms`}
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                            {!!scalabilityMetrics.assumptions?.length && (
+                              <details className="text-xs text-slate-500">
+                                <summary className="cursor-pointer text-slate-400">
+                                  Model assumptions
+                                </summary>
+                                <ul className="mt-2 list-disc space-y-1 pl-5">
+                                  {scalabilityMetrics.assumptions.map((a) => (
+                                    <li key={a}>{a}</li>
+                                  ))}
+                                </ul>
+                              </details>
+                            )}
+                          </CardContent>
+                        </Card>
+                      )}
                     </CardContent>
                     {isLoadingCodeTemplates && (
                       <div className="absolute inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-slate-950/50 backdrop-blur-sm border border-slate-800/50 rounded-lg">
