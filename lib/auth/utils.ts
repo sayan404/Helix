@@ -2,14 +2,40 @@ import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import { jwtVerify } from "jose";
 
-const JWT_SECRET =
-  process.env.JWT_SECRET || "your-secret-key-change-in-production";
+const DEV_FALLBACK_SECRET = "dev-only-insecure-jwt-secret";
 const JWT_EXPIRES_IN = "7d";
 
-// Convert JWT_SECRET to Uint8Array for jose (Edge Runtime compatible)
+let warnedAboutDevSecret = false;
+
+/**
+ * Resolve the JWT signing secret. In production a missing or placeholder
+ * secret is a hard error: anyone could otherwise forge session tokens.
+ * Checked lazily (not at import) so `next build` works without secrets.
+ */
+function getJwtSecret(): string {
+  const secret = process.env.JWT_SECRET;
+  const isPlaceholder =
+    !secret || secret === "your-secret-key-change-in-production";
+
+  if (!isPlaceholder) return secret!;
+
+  if (process.env.NODE_ENV === "production") {
+    throw new Error(
+      "[Auth] JWT_SECRET must be set to a strong random value in production."
+    );
+  }
+  if (!warnedAboutDevSecret) {
+    warnedAboutDevSecret = true;
+    console.warn(
+      "[Auth] JWT_SECRET is not set; using an insecure development secret."
+    );
+  }
+  return DEV_FALLBACK_SECRET;
+}
+
+// Convert JWT secret to Uint8Array for jose (Edge Runtime compatible)
 function getJwtSecretKey(): Uint8Array {
-  const encoder = new TextEncoder();
-  return encoder.encode(JWT_SECRET);
+  return new TextEncoder().encode(getJwtSecret());
 }
 
 export async function hashPassword(password: string): Promise<string> {
@@ -24,7 +50,7 @@ export async function verifyPassword(
 }
 
 export function generateToken(userId: number, email: string): string {
-  return jwt.sign({ userId, email }, JWT_SECRET, {
+  return jwt.sign({ userId, email }, getJwtSecret(), {
     expiresIn: JWT_EXPIRES_IN,
   });
 }
@@ -32,14 +58,9 @@ export function generateToken(userId: number, email: string): string {
 export function verifyToken(
   token: string
 ): { userId: number; email: string } | null {
+  const secret = getJwtSecret();
   try {
-    if (!JWT_SECRET || JWT_SECRET === "your-secret-key-change-in-production") {
-      console.warn(
-        "[Auth] JWT_SECRET is using default value. Set a proper secret in production!"
-      );
-    }
-
-    const decoded = jwt.verify(token, JWT_SECRET) as {
+    const decoded = jwt.verify(token, secret) as {
       userId: number;
       email: string;
     };
@@ -63,14 +84,8 @@ export function verifyToken(
 export async function verifyTokenEdge(
   token: string
 ): Promise<{ userId: number; email: string } | null> {
+  const secretKey = getJwtSecretKey();
   try {
-    if (!JWT_SECRET || JWT_SECRET === "your-secret-key-change-in-production") {
-      console.warn(
-        "[Auth] JWT_SECRET is using default value. Set a proper secret in production!"
-      );
-    }
-
-    const secretKey = getJwtSecretKey();
     const { payload } = await jwtVerify(token, secretKey);
 
     return {

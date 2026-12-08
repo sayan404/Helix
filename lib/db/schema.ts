@@ -70,6 +70,8 @@ export const architectures = pgTable(
     scalingModel: varchar("scaling_model", { length: 50 }).notNull(),
     summary: text("summary"),
     estimatedCost: jsonb("estimated_cost"),
+    productDescription: text("product_description"),
+    workflowDocumentation: jsonb("workflow_documentation"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),

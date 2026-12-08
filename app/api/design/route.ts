@@ -91,8 +91,10 @@ export async function POST(request: NextRequest) {
             estimated_cost: existingArchRecord.estimatedCost as any,
             created_at: existingArchRecord.createdAt.toISOString(),
             updated_at: existingArchRecord.updatedAt.toISOString(),
-            product_description: (existingArchRecord as any).productDescription,
-            workflow_documentation: (existingArchRecord as any).workflowDocumentation,
+            product_description: existingArchRecord.productDescription ?? undefined,
+            workflow_documentation:
+              (existingArchRecord.workflowDocumentation as ArchitectureBlueprint["workflow_documentation"]) ??
+              undefined,
           };
           isIteration = true;
         } else if (
@@ -119,7 +121,7 @@ export async function POST(request: NextRequest) {
           patterns: architecture.patterns || [],
           scaling_model: architecture.scaling_model || "horizontal",
           summary: architecture.summary || "System architecture generated",
-          estimated_cost: estimateCost(architecture),
+          estimated_cost: estimateCost(architecture as ArchitectureBlueprint),
           created_at: existingArch?.created_at || new Date().toISOString(),
           updated_at: new Date().toISOString(),
           product_description: architecture.product_description,
@@ -140,6 +142,9 @@ export async function POST(request: NextRequest) {
               scalingModel: blueprint.scaling_model,
               summary: blueprint.summary,
               estimatedCost: blueprint.estimated_cost as any,
+              productDescription: blueprint.product_description ?? null,
+              workflowDocumentation:
+                (blueprint.workflow_documentation as any) ?? null,
               updatedAt: new Date(),
             })
             .where(eq(schema.architectures.id, architectureId))
@@ -157,6 +162,9 @@ export async function POST(request: NextRequest) {
               scalingModel: blueprint.scaling_model,
               summary: blueprint.summary,
               estimatedCost: blueprint.estimated_cost as any,
+              productDescription: blueprint.product_description ?? null,
+              workflowDocumentation:
+                (blueprint.workflow_documentation as any) ?? null,
             })
             .returning();
         }
@@ -176,6 +184,7 @@ export async function POST(request: NextRequest) {
           ...blueprint,
           id: savedArchitecture.id.toString(),
           dbId: savedArchitecture.id,
+          validation: result.validation,
         });
       } catch (error) {
         console.error("Error in design API:", error);

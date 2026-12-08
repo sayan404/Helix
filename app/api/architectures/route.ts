@@ -58,6 +58,8 @@ export async function GET(request: NextRequest) {
             estimated_cost: arch.estimatedCost as any,
             created_at: arch.createdAt.toISOString(),
             updated_at: arch.updatedAt.toISOString(),
+            product_description: arch.productDescription ?? undefined,
+            workflow_documentation: (arch.workflowDocumentation as any) ?? undefined,
           })
         );
 
@@ -149,6 +151,13 @@ export async function POST(request: NextRequest) {
               scalingModel: architecture.scaling_model || existingArch[0].scalingModel,
               summary: architecture.summary || existingArch[0].summary,
               estimatedCost: architecture.estimated_cost as any,
+              // Manual whiteboard saves don't send docs; keep what we have.
+              productDescription:
+                architecture.product_description ??
+                existingArch[0].productDescription,
+              workflowDocumentation:
+                (architecture.workflow_documentation as any) ??
+                existingArch[0].workflowDocumentation,
               updatedAt: new Date(),
             })
             .where(eq(schema.architectures.id, architectureId))
@@ -166,6 +175,9 @@ export async function POST(request: NextRequest) {
               scalingModel: architecture.scaling_model || "horizontal",
               summary: architecture.summary || "Manually created architecture diagram",
               estimatedCost: architecture.estimated_cost as any,
+              productDescription: architecture.product_description ?? null,
+              workflowDocumentation:
+                (architecture.workflow_documentation as any) ?? null,
             })
             .returning();
         }
@@ -185,6 +197,9 @@ export async function POST(request: NextRequest) {
           estimated_cost: savedArchitecture.estimatedCost as any,
           created_at: savedArchitecture.createdAt.toISOString(),
           updated_at: savedArchitecture.updatedAt.toISOString(),
+          product_description: savedArchitecture.productDescription ?? undefined,
+          workflow_documentation:
+            (savedArchitecture.workflowDocumentation as any) ?? undefined,
         };
 
         return NextResponse.json({
